@@ -1,0 +1,198 @@
+# astro-drafts-editor
+
+A browser editor for an Astro site's Markdown and MDX drafts. The source is on the left, and the right side shows the page your site actually renders for that draft: your layout, your components, your CSS. It saves to the file as you type and only runs under `astro dev`.
+
+![The editor: CodeMirror source on the left, the rendered post on the right](docs/screenshot.png)
+
+I built it for [my own site](https://justin-chae.org) and use it to write every post there.
+
+## What it does
+
+- **Live preview of the real page.** It renders your own route for the draft (say `/blog/<slug>/`). Two iframes take turns, so each new render swaps in at the same scroll position with no flash.
+- **Scroll sync both ways.** Double-click anything in the preview to jump to its source line.
+- **Autosave to disk.** No save button. If the file changes on disk while you have unsaved edits (another editor, `git pull`, an agent), it asks which version to keep instead of overwriting.
+- **Problems inline.** It flags broken YAML front matter, missing required keys, MDX syntax errors, and components used without an import. Render errors from Astro show over the preview with a button to jump to the line.
+- **Vim keys** (on by default, `:w` saves), or plain keys with the checkbox off.
+- **Writing helpers.** Bold/italic/code/link shortcuts, footnotes (`Ctrl+Shift+F` adds `[^n]` and its definition at the end), paste or drop an image to save it under `public/`, an insert menu for your own components and snippets, autocomplete for `<Component` names and `[^footnote]` labels, and the import line added for you.
+- Word count and reading time, source/split/preview layouts, and a draggable divider.
+
+## Install
+
+Requires Astro 7 and Node 22.12+.
+
+```bash
+npm install -D github:HuNtErJ1324/astro-drafts-editor
+```
+
+```js
+// astro.config.mjs
+import { defineConfig } from 'astro/config';
+import mdx from '@astrojs/mdx';
+import draftsEditor from 'astro-drafts-editor';
+
+export default defineConfig({
+	// Before mdx(), so its dev-only remark plugin reaches MDX too
+	integrations: [draftsEditor(), mdx()]
+});
+```
+
+Run `npm run dev` and open <http://localhost:4321/edit/>.
+
+The editor writes component imports with an `@/` alias (`import Chart from '@/components/Chart.astro'`), so they still work after a draft moves from `drafts/` into `src/content/`. Astro reads aliases from `tsconfig.json`:
+
+```json
+{
+	"extends": "astro/tsconfigs/strict",
+	"compilerOptions": {
+		"paths": { "@/*": ["./src/*"] }
+	}
+}
+```
+
+Or set `componentImport` to the path style you use.
+
+## Your site has to render drafts
+
+The editor shows whatever page your site renders at `preview` (`/blog/[slug]/` by default), so your site needs to render drafts there under `astro dev`, and nowhere in a build. The integration defines `import.meta.env.SHOW_DRAFTS` for this: `'true'` under `astro dev`, `'false'` for every other command.
+
+Don't gate drafts on `import.meta.env.DEV`. It only means `NODE_ENV !== 'production'`, so `NODE_ENV=development astro build` would publish every draft.
+
+A minimal setup with drafts in a `drafts/` folder:
+
+```ts
+// src/content.config.ts
+import { defineCollection } from 'astro:content';
+import { glob } from 'astro/loaders';
+import { z } from 'astro/zod';
+
+const schema = z.object({
+	title: z.string(),
+	description: z.string().optional(),
+	date: z.coerce.date()
+});
+
+const blog = defineCollection({
+	loader: glob({ pattern: '**/*.{md,mdx}', base: './src/content/blog' }),
+	schema
+});
+
+// Loaded under `astro dev` only
+const drafts = defineCollection({
+	loader: import.meta.env.SHOW_DRAFTS === 'true'
+		? glob({ pattern: '**/*.{md,mdx}', base: './drafts' })
+		: () => [],
+	schema
+});
+
+export const collections = { blog, drafts };
+```
+
+```astro
+---
+// src/pages/blog/[...slug].astro
+import { getCollection, render } from 'astro:content';
+
+export async function getStaticPaths() {
+	// drafts is empty outside astro dev
+	const entries = [...(await getCollection('blog')), ...(await getCollection('drafts'))];
+	return entries.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+}
+
+const { entry } = Astro.props;
+const { Content } = await render(entry);
+---
+<h1>{entry.data.title}</h1>
+<Content />
+```
+
+Keep drafts out of anything else a build generates too: listings, feeds, the sitemap. A build logs that the `drafts` collection is empty; that's expected.
+
+Scroll sync and jump-to-source map preview elements to source lines with a remark plugin the integration adds to `markdown.processor: unified({ remarkPlugins: [...] })`. With another Markdown processor the editor still works, but only syncs scrolling roughly.
+
+## Options
+
+```js
+draftsEditor({
+	base: '/edit/',
+	drafts: 'drafts',
+	preview: '/blog/[slug]/',
+	published: ['src/content/blog'],
+	components: 'src/components',
+	componentImport: '@/components/[name].astro',
+	assets: 'public/assets/blog/[slug]',
+	required: ['title'],
+	template: ({ title, slug, date, format }) => `---\ntitle: ${JSON.stringify(title)}\ndate: ${date}\n---\n\n`,
+	snippets: [],
+	css: []
+});
+```
+
+| Option | Default | |
+|---|---|---|
+| `base` | `'/edit/'` | Where the editor is served. |
+| `drafts` | `'drafts'` | The folder of `.md` and `.mdx` drafts, relative to the project root. |
+| `preview` | `'/blog/[slug]/'` | The page that renders a draft under `astro dev`. Also the "open ↗" link. |
+| `published` | `['src/content/blog']` | Folders whose file names a new draft can't reuse. |
+| `components` | `'src/components'` | `.astro` components offered in the insert menu and autocomplete. `false` turns this off. |
+| `componentImport` | `'@/components/[name].astro'` | The import path the editor writes for a component. |
+| `assets` | `'public/assets/blog/[slug]'` | Where pasted and dropped images are saved. Must be inside `public/`. `false` turns uploads off. |
+| `required` | `['title']` | Front matter keys a draft must have. |
+| `template` | title, description, date | `({ title, slug, date, format }) => string`: the text of a draft made with "+ new". `date` is today as `YYYY-MM-DD`, `format` is `'md'` or `'mdx'`. |
+| `snippets` | `[]` | Extra insert-menu items (below). |
+| `css` | `[]` | Stylesheet paths loaded after the editor's own, for fonts or a theme. |
+
+### Snippets
+
+Each item is `{ group, label, template, imports?, block? }`. `template` uses `${field}` placeholders that Tab moves between (`${}` is an empty stop). `imports` lists components the snippet needs; the editor adds their import lines and only offers the item in `.mdx` drafts. `block: true` puts blank lines around it.
+
+```js
+snippets: [
+	{ group: 'Callouts', label: 'Note', template: ':::note\n${}\n:::', block: true },
+	{ group: 'Figures', label: 'Chart', imports: ['Chart'], template: '<Chart title="${Title}" data={${[]}} />', block: true }
+]
+```
+
+Components in `components` that no snippet covers show up under "Other components" as `<Name />`.
+
+### Theme
+
+The editor is dark ([Rosé Pine](https://rosepinetheme.com)) with the system monospace font. To change either, pass a stylesheet in `css` that sets the tokens in `editor.css`:
+
+```css
+@font-face {
+	font-family: 'My Mono';
+	src: url('/fonts/my-mono.woff2') format('woff2');
+}
+
+:root {
+	--font-body: 'My Mono', ui-monospace, monospace;
+	--font-display: 'My Mono', ui-monospace, monospace;
+	--rose: #f5a97f;
+}
+```
+
+## Keys
+
+| Key | |
+|---|---|
+| `Ctrl+S`, `:w` | Save now (it autosaves anyway) |
+| `Ctrl+B` / `Ctrl+I` / `Ctrl+E` | Bold / italic / inline code |
+| `Ctrl+K` | Link (pasting a URL over selected text does the same) |
+| `Ctrl+Shift+F` | Footnote |
+| `F8` | Next problem |
+| Double-click the preview | Jump to that line in the source |
+| `←` / `→` on the divider | Resize the panes |
+
+## Security
+
+The editor reads and writes files in your project, so it only exists on the dev server and the integration does nothing in a build. Write requests need a custom header that another site's page can't send without a CORS preflight, which the server never answers. Uploads only accept images and only land in the `assets` folder. Anyone who can reach your dev server can edit your drafts, so be careful with `astro dev --host`, which opens it to your network.
+
+## How it works
+
+`integration.mjs` adds middleware to the dev server. `/edit/` serves `editor.html` with the client config, `/edit/preview/<slug>/` fetches your `preview` page and strips the Vite client and dev toolbar from it (so Astro's full-page reloads can't reset the preview; the editor reloads it itself), and `/edit/api/` lists, reads, saves and creates drafts and saves images. The integration taps Astro's reload and error messages to the browser and forwards them to the editor as server-sent events, and it watches the drafts folder for outside edits.
+
+`client.js` is the editor, built on [CodeMirror 6](https://codemirror.net) and [codemirror-vim](https://github.com/replit/codemirror-vim). Vite bundles it on the fly. MDX problems come from `@mdx-js/mdx` with GFM and your own remark plugins, and front matter from Astro's own parser, so the editor reads files the way your build does.
+
+## License
+
+MIT

@@ -11,6 +11,7 @@ I built it for [my own site](https://justin-chae.org) and use it to write every 
 - **Live preview of the real page.** It renders your own route for the draft (say `/blog/<slug>/`). Two iframes take turns, so each new render swaps in at the same scroll position with no flash.
 - **Scroll sync both ways.** Double-click anything in the preview to jump to its source line.
 - **Autosave to disk.** No save button. If the file changes on disk while you have unsaved edits (another editor, `git pull`, an agent), it asks which version to keep instead of overwriting.
+- **Publish.** A button moves the draft into your published folder (`src/content/blog/` by default) with its date set to today, once it has no problems, and tells you what to commit. Deploying stays yours.
 - **Problems inline.** It flags broken YAML front matter, missing required keys, MDX syntax errors, and components used without an import. Render errors from Astro show over the preview with a button to jump to the line.
 - **Vim keys** (on by default, `:w` saves), or plain keys with the checkbox off.
 - **Writing helpers.** Bold/italic/code/link shortcuts, footnotes (`Ctrl+Shift+F` adds `[^n]` and its definition at the end), paste or drop an image to save it under `public/`, an insert menu for your own components and snippets, autocomplete for `<Component` names and `[^footnote]` labels, and the import line added for you.
@@ -122,6 +123,7 @@ draftsEditor({
 	assets: 'public/assets/blog/[slug]',
 	required: ['title'],
 	template: ({ title, slug, date, format }) => `---\ntitle: ${JSON.stringify(title)}\ndate: ${date}\n---\n\n`,
+	publish: ({ source, slug, ext, date }) => source,
 	snippets: [],
 	css: []
 });
@@ -138,6 +140,7 @@ draftsEditor({
 | `assets` | `'public/assets/blog/[slug]'` | Where pasted and dropped images are saved. Must be inside `public/`. `false` turns uploads off. |
 | `required` | `['title']` | Front matter keys a draft must have. |
 | `template` | title, description, date | `({ title, slug, date, format }) => string`: the text of a draft made with "+ new". `date` is today as `YYYY-MM-DD`, `format` is `'md'` or `'mdx'`. |
+| `publish` | sets the date | `({ source, slug, ext, date }) => string` or `{ source, notes }`: what the publish button does to a draft's text after its `date:` is set to today (`date`); `notes` are lines the editor shows afterwards. `false` removes the button. See [Publishing](#publishing). |
 | `snippets` | `[]` | Extra insert-menu items (below). |
 | `css` | `[]` | Stylesheet paths loaded after the editor's own, for fonts or a theme. |
 
@@ -153,6 +156,19 @@ snippets: [
 ```
 
 Components in `components` that no snippet covers show up under "Other components" as `<Name />`.
+
+### Publishing
+
+The **publish** button moves the open draft into the first `published` folder, sets its `date:` to today (a checkbox keeps it), and leaves committing and pushing to you. It refuses while the draft has problems, or when a published post already owns the slug. The banner afterwards names the file, the images under `assets` to commit with it, and any relative imports, which moved with the file.
+
+`publish` can rewrite the text on the way, for front matter only drafts carry, and add lines to that banner:
+
+```js
+publish: ({ source }) => ({
+	source: source.replace(/^share:.*\n/m, ''),
+	notes: ['Its share link stops working on the next deploy.']
+})
+```
 
 ### Theme
 
@@ -189,7 +205,7 @@ The editor reads and writes files in your project, so it only exists on the dev 
 
 ## How it works
 
-`integration.mjs` adds middleware to the dev server. `/edit/` serves `editor.html` with the client config, `/edit/preview/<slug>/` fetches your `preview` page and strips the Vite client and dev toolbar from it (so Astro's full-page reloads can't reset the preview; the editor reloads it itself), and `/edit/api/` lists, reads, saves and creates drafts and saves images. The integration taps Astro's reload and error messages to the browser and forwards them to the editor as server-sent events, and it watches the drafts folder for outside edits.
+`integration.mjs` adds middleware to the dev server. `/edit/` serves `editor.html` with the client config, `/edit/preview/<slug>/` fetches your `preview` page and strips the Vite client and dev toolbar from it (so Astro's full-page reloads can't reset the preview; the editor reloads it itself), and `/edit/api/` lists, reads, saves, creates and publishes drafts and saves images. The integration taps Astro's reload and error messages to the browser and forwards them to the editor as server-sent events, and it watches the drafts folder for outside edits.
 
 `client.js` is the editor, built on [CodeMirror 6](https://codemirror.net) and [codemirror-vim](https://github.com/replit/codemirror-vim). Vite bundles it on the fly. MDX problems come from `@mdx-js/mdx` with GFM and your own remark plugins, and front matter from Astro's own parser, so the editor reads files the way your build does.
 

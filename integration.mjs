@@ -544,7 +544,7 @@ export default function draftsEditor(options = {}) {
                         const date = new Date().toLocaleDateString('en-CA');
                         let text = source;
                         if (!keepDate) {
-                            const frontMatter = /^---\r?\n[\s\S]*?\r?\n---/.exec(source)?.[0];
+                            const frontMatter = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---/.exec(source)?.[0];
                             if (frontMatter && /^date:/m.test(frontMatter)) {
                                 text = frontMatter.replace(/^date:[^\r\n]*/m, `date: ${date}`) + source.slice(frontMatter.length);
                             } else {

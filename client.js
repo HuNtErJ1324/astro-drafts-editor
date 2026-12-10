@@ -442,8 +442,24 @@ function enterConflict(diskText, diskHash) {
 async function checkDisk() {
     const slug = draft.slug;
     if (!slug) return;
+    if (currentSave) {
+        draft.pendingDiskCheck = true;
+        return;
+    }
+    const before = draft.savedHash;
     const { status, data } = await api(`drafts/${slug}`);
-    if (status !== 200 || slug !== draft.slug || data.hash === draft.savedHash) return;
+    if (status !== 200 || slug !== draft.slug) return;
+    // A save started or landed while this read was on the wire, so the read
+    // may predate it: look again once the saving is done
+    if (currentSave) {
+        draft.pendingDiskCheck = true;
+        return;
+    }
+    if (draft.savedHash !== before) {
+        checkDisk();
+        return;
+    }
+    if (data.hash === draft.savedHash) return;
     const disk = normalize(data.content);
     if (view.state.doc.toString() === draft.savedText) {
         replaceDoc(disk);

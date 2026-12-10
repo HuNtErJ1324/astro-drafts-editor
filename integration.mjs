@@ -632,11 +632,15 @@ export default function draftsEditor(options = {}) {
                         }
                         const stem = basename(requested, extname(requested)).toLowerCase()
                             .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'image';
+                        // The whole body first: picking a free name and writing
+                        // it must not span an await, or two uploads with one
+                        // name (pastes in the same second) both pick it
+                        const image = await readBody(req, MAX_IMAGE_BYTES);
                         const dir = assetsDir(slug);
                         mkdirSync(dir, { recursive: true });
                         let name = stem + ext;
                         for (let i = 2; existsSync(join(dir, name)); i++) name = `${stem}-${i}${ext}`;
-                        writeFileSync(join(dir, name), await readBody(req, MAX_IMAGE_BYTES));
+                        writeFileSync(join(dir, name), image);
                         sendJson(res, 201, {
                             url: `/${posix(relative(publicDir, join(dir, name)))}`,
                             dir: `${posix(relative(root, dir))}/`

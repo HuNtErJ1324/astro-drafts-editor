@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { demoPackageJson, packageRoot, pkg, scaffoldDemo, VENDOR, vendorPackageJson } from '../bin/demo.mjs';
+import { ASTRO_SETTINGS, demoPackageJson, packageRoot, pkg, scaffoldDemo, turnOffUpdateCheck, VENDOR, vendorPackageJson } from '../bin/demo.mjs';
 
 const bin = fileURLToPath(new URL('../bin/astro-drafts-editor.mjs', import.meta.url));
 const cli = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8' });
@@ -58,6 +58,8 @@ describe('the npx demo project', () => {
         for (const file of ['tsconfig.json', 'src/content.config.ts', 'src/components/Callout.astro', 'src/styles/drafts-editor.css', 'src/content/blog/hello-world.md', '.gitignore']) {
             assert.ok(existsSync(join(dir, file)), file);
         }
+        // Astro's update check off, since it would suggest Astro 7.5
+        assert.deepEqual(JSON.parse(readFileSync(join(dir, ASTRO_SETTINGS), 'utf8')), { checkUpdates: { enabled: false } });
         const drafts = readdirSync(join(dir, 'drafts'));
         assert.deepEqual(drafts.sort(), readdirSync(join(packageRoot, 'demo', 'drafts')).sort());
         // The editor opens the newest draft first
@@ -91,9 +93,13 @@ describe('the npx demo project', () => {
         scaffoldDemo(dir);
         writeFileSync(join(dir, 'drafts', 'welcome.mdx'), 'edited');
         mkdirSync(join(dir, 'node_modules', 'astro'), { recursive: true });
+        // As `astro preferences enable checkUpdates` leaves it
+        const enabled = '{\n\t"checkUpdates": {\n\t\t"enabled": true\n\t}\n}';
+        writeFileSync(join(dir, ASTRO_SETTINGS), enabled);
 
         assert.deepEqual(scaffoldDemo(dir), { created: false, changed: [] });
         assert.equal(readFileSync(join(dir, 'drafts', 'welcome.mdx'), 'utf8'), 'edited');
+        assert.equal(readFileSync(join(dir, ASTRO_SETTINGS), 'utf8'), enabled);
 
         // A demo made by another version of this package
         writeFileSync(join(dir, VENDOR, 'client.js'), '// older\n');
@@ -104,7 +110,23 @@ describe('the npx demo project', () => {
         const reset = scaffoldDemo(dir, { reset: true });
         assert.equal(reset.created, true);
         assert.notEqual(readFileSync(join(dir, 'drafts', 'welcome.mdx'), 'utf8'), 'edited');
+        assert.equal(JSON.parse(readFileSync(join(dir, ASTRO_SETTINGS), 'utf8')).checkUpdates.enabled, false);
         assert.ok(existsSync(join(dir, 'node_modules', 'astro')));
+    });
+
+    test("turning off Astro's update check keeps the project's other preferences", () => {
+        const dir = join(scratch, 'preferences');
+        mkdirSync(join(dir, '.astro'), { recursive: true });
+        writeFileSync(join(dir, ASTRO_SETTINGS), JSON.stringify({ devToolbar: { enabled: false }, _variables: { lastUpdateCheck: 1 } }));
+        turnOffUpdateCheck(dir);
+        assert.deepEqual(JSON.parse(readFileSync(join(dir, ASTRO_SETTINGS), 'utf8')), {
+            devToolbar: { enabled: false },
+            _variables: { lastUpdateCheck: 1 },
+            checkUpdates: { enabled: false }
+        });
+        writeFileSync(join(dir, ASTRO_SETTINGS), 'not json');
+        turnOffUpdateCheck(dir);
+        assert.deepEqual(JSON.parse(readFileSync(join(dir, ASTRO_SETTINGS), 'utf8')), { checkUpdates: { enabled: false } });
     });
 
     test("won't touch a directory it didn't make", () => {

@@ -59,7 +59,8 @@ export function demoPackageJson() {
 }
 
 // Copies demo/ to `dir`, dated now (Windows copies keep the old dates), with
-// the welcome draft newest so the editor opens on it.
+// the welcome draft newest so the editor opens on it, and Astro's update
+// check off.
 export function copyDemo(dir) {
     cpSync(join(packageRoot, 'demo'), dir, { recursive: true });
     const drafts = join(dir, 'drafts');
@@ -69,6 +70,26 @@ export function copyDemo(dir) {
         const time = name === FIRST_DRAFT ? now : earlier;
         utimesSync(join(drafts, name), time, time);
     }
+    turnOffUpdateCheck(dir);
+}
+
+// astro dev says when a newer Astro is out and suggests upgrading to it, but
+// the newest, 7.5, is the release the demo stays below (see
+// demoPackageJson). So the demo turns that check off in its own project
+// preferences, .astro/settings.json, as `astro preferences disable
+// checkUpdates` would; `astro preferences enable checkUpdates` in the demo
+// turns it back on.
+export const ASTRO_SETTINGS = '.astro/settings.json';
+export function turnOffUpdateCheck(dir) {
+    const file = join(dir, ASTRO_SETTINGS);
+    let settings;
+    try {
+        settings = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {}
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
+    settings.checkUpdates = { ...settings.checkUpdates, enabled: false };
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(settings, null, '\t')}\n`);
 }
 
 // The demo's package.json, if `dir` holds a demo this command made
@@ -109,8 +130,9 @@ export function vendorEditor(dir) {
 }
 
 // Makes a standalone demo project in `dir` that installs this package from
-// a copy in its vendor/ folder. A demo made earlier keeps its drafts and gets
-// this package's editor files; `reset` starts it over (keeping node_modules).
+// a copy in its vendor/ folder. A demo made earlier keeps its drafts and its
+// .astro/ preferences and gets this package's editor files; `reset` starts it
+// over (keeping node_modules).
 export function scaffoldDemo(dir, { reset = false } = {}) {
     const entries = existsSync(dir) ? readdirSync(dir) : [];
     const existing = readDemo(dir);

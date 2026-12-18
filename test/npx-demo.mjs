@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, test } from 'node:test';
-import { npmCommand, packageRoot, pkg, VENDOR } from '../bin/demo.mjs';
+import { ASTRO_SETTINGS, npmCommand, packageRoot, pkg, VENDOR } from '../bin/demo.mjs';
 
 const port = process.env.ASTRO_DRAFTS_EDITOR_TEST_PORT ?? '14322';
 const scratch = mkdtempSync(join(tmpdir(), 'drafts-editor-npx-'));
@@ -106,4 +106,9 @@ test('npx <tarball> demo scaffolds, installs and serves the editor', { timeout: 
     }
     const astro = JSON.parse(readFileSync(join(site, 'node_modules', 'astro', 'package.json'), 'utf8')).version;
     assert.equal(post.status, 200, `a new MDX draft under Astro ${astro}`);
+
+    // Astro's update check, which would suggest upgrading to 7.5, is off.
+    // (Astro never checks under CI, so there only the setting is tested.)
+    assert.equal(JSON.parse(readFileSync(join(site, ASTRO_SETTINGS), 'utf8')).checkUpdates.enabled, false);
+    assert.doesNotMatch(output, /New version of Astro/);
 });

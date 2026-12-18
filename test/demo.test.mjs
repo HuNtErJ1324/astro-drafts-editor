@@ -203,6 +203,15 @@ describe("the demo's editor options", () => {
     });
 });
 
+describe("the demo's Astro preferences", () => {
+    test("turn off Astro's update check, which would suggest upgrading to 7.5", { timeout: 60_000 }, () => {
+        const get = spawnSync(process.execPath, [astroBin(packageRoot), 'preferences', 'get', 'checkUpdates.enabled'], { cwd: dir, env, encoding: 'utf8', timeout: 50_000 });
+        const output = `${get.stdout}\n${get.stderr}`.replace(/\x1b\[[0-9;]*m/g, '');
+        assert.equal(get.status, 0, output);
+        assert.match(output, /checkUpdates\.enabled.*\bfalse\b/, output);
+    });
+});
+
 describe('demo under astro build', () => {
     test('builds the published post and leaves every draft out', { timeout: 240_000 }, async () => {
         await stop(server);

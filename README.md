@@ -257,7 +257,7 @@ Uploads only accept images and only land in the `assets` folder. Anyone who can 
 
 ## Troubleshooting
 
-- **A new `.mdx` draft's preview fails with a 500 `UnknownContentCollectionError`.** Astro 7.5 (7.5.0 to at least 7.5.2) can't render an MDX file added while `astro dev` runs until you restart it, with or without this editor. `.md` drafts and MDX files that existed at startup are fine. Restart `npm run dev` after **+ new**, or use Astro 7.4 until a fixed release. The demo stays below 7.5 for this reason.
+- **A new `.mdx` draft's preview fails with a 500 `UnknownContentCollectionError`.** Astro 7.5 (7.5.0 to at least 7.5.2) can't render an MDX file added while `astro dev` runs until you restart it, with or without this editor. `.md` drafts and MDX files that existed at startup are fine. Restart `npm run dev` after **+ new**, or use Astro 7.4 until a fixed release. The demo stays below 7.5 for this reason, and turns off Astro's update check so `astro dev` doesn't suggest upgrading to it.
 
 ## How it works
 

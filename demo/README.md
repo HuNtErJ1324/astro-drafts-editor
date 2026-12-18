@@ -11,6 +11,8 @@ Either one starts `astro dev` and opens the editor at `/edit/`. The editor write
 
 The npx demo installs the editor from `vendor/astro-drafts-editor/`, a copy of the package npx ran. Your own site installs it from GitHub instead (see [Install](https://github.com/HuNtErJ1324/astro-drafts-editor#install)).
 
+The demo stays below Astro 7.5, which can't render a new MDX draft until `astro dev` restarts (see [Troubleshooting](https://github.com/HuNtErJ1324/astro-drafts-editor#troubleshooting)). So it also turns off Astro's update check, in `.astro/settings.json`, which would otherwise suggest upgrading to 7.5. `npx astro preferences enable checkUpdates` turns the check back on.
+
 These are the files to copy into your own site:
 
 | File | What it does |

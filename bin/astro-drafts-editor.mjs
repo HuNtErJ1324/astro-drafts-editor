@@ -4,14 +4,14 @@
 //
 //   npx -y github:HuNtErJ1324/astro-drafts-editor demo
 //       makes ./astro-drafts-editor-demo, a standalone project that installs
-//       this package, then starts it
+//       a copy of this package from its vendor/ folder, then starts it
 //   npm run demo   (in a clone of the repo)
 //       runs demo/ from a scratch copy in .demo/ against the working tree
 import { spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { astroBin, copyDemo, editorSpec, isClone, npmCommand, packageRoot, pkg, scaffoldDemo } from './demo.mjs';
+import { astroBin, copyDemo, isClone, npmCommand, packageRoot, pkg, scaffoldDemo, VENDOR } from './demo.mjs';
 
 const USAGE = `Usage: astro-drafts-editor [demo] [dir] [options]
 
@@ -129,21 +129,21 @@ async function main() {
 
     const dir = resolve(dirArg ?? 'astro-drafts-editor-demo');
     const label = relative(process.cwd(), dir) || '.';
-    const spec = editorSpec();
     let result;
     try {
-        result = scaffoldDemo(dir, { spec, reset: values.reset });
+        result = scaffoldDemo(dir, { reset: values.reset });
     } catch (err) {
         fail(err.message);
     }
     if (result.created) {
-        console.log(`Made a demo blog in ${label}`);
+        console.log(`Made a demo blog in ${label}, with this editor (${pkg.version}) in ${VENDOR}/`);
     } else {
         console.log(`Using the demo made earlier in ${label} (--reset starts it over).`);
-        if (result.spec !== spec) console.log(`It installs astro-drafts-editor from ${result.spec}; --reset switches it to ${spec}.`);
+        if (result.changed.length > 0) console.log(`Updated the editor in ${VENDOR}/ to this one (${pkg.version}).`);
     }
-    if (result.created || !existsSync(join(dir, 'node_modules', 'astro'))) {
-        console.log(`Installing Astro and the editor${spec.startsWith('github:') ? ' (npm fetches the editor from GitHub with git)' : ''}...`);
+    const installed = ['astro', 'astro-drafts-editor'].every((name) => existsSync(join(dir, 'node_modules', name, 'package.json')));
+    if (result.created || result.changed.includes('package.json') || !installed) {
+        console.log('Installing Astro and the editor...');
         const npm = npmCommand();
         const code = await run(npm.command, [...npm.args, 'install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: dir, shell: npm.shell });
         if (code !== 0 && interrupted) process.exit(130);

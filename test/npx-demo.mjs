@@ -1,16 +1,17 @@
 // The one-command demo as a stranger gets it, from a packed tarball of this
-// working tree: `npx <tarball> demo <dir>`, which scaffolds the demo, installs
-// it (Astro from npm, the editor from the tarball) and starts astro dev.
+// working tree: `npx <tarball> demo <dir>`, which scaffolds the demo with a
+// copy of the editor in its vendor/ folder, installs it (Astro from npm, the
+// editor from vendor/) and starts astro dev.
 // Slow and online, so it isn't part of npm test: run `npm run test:npx`.
 // ASTRO_DRAFTS_EDITOR_TEST_PORT picks the port (default 14322).
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, test } from 'node:test';
-import { npmCommand, packageRoot, pkg } from '../bin/demo.mjs';
+import { npmCommand, packageRoot, pkg, VENDOR } from '../bin/demo.mjs';
 
 const port = process.env.ASTRO_DRAFTS_EDITOR_TEST_PORT ?? '14322';
 const scratch = mkdtempSync(join(tmpdir(), 'drafts-editor-npx-'));
@@ -33,7 +34,7 @@ test('npx <tarball> demo scaffolds, installs and serves the editor', { timeout: 
     assert.equal(pack.status, 0, pack.stderr);
     const tarball = join(scratch, readdirSync(scratch).find((name) => name.endsWith('.tgz')));
 
-    const env = { ...process.env, ASTRO_DRAFTS_EDITOR_SPEC: tarball, ASTRO_TELEMETRY_DISABLED: '1', BROWSER: 'none' };
+    const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', BROWSER: 'none' };
     child = spawn(npm.command, [...npm.args, 'exec', '--yes', `--package=${tarball}`, '--', 'astro-drafts-editor', 'demo', site, '--port', port, '--no-open'], {
         cwd: scratch,
         env,
@@ -53,16 +54,26 @@ test('npx <tarball> demo scaffolds, installs and serves the editor', { timeout: 
     }
 
     const project = JSON.parse(readFileSync(join(site, 'package.json'), 'utf8'));
-    assert.equal(project.devDependencies['astro-drafts-editor'], `file:${tarball.replace(/\\/g, '/')}`);
+    assert.equal(project.devDependencies['astro-drafts-editor'], `file:${VENDOR}`);
     assert.match(readFileSync(join(site, 'astro.config.mjs'), 'utf8'), /from 'astro-drafts-editor'/);
+    // npm links the package to the copy in vendor/, whose dependencies it
+    // installs in the demo's node_modules, next to the one Astro
+    assert.equal(realpathSync(join(site, 'node_modules', 'astro-drafts-editor')), realpathSync(join(site, VENDOR)));
     assert.equal(JSON.parse(readFileSync(join(site, 'node_modules', 'astro-drafts-editor', 'package.json'), 'utf8')).version, pkg.version);
+    assert.ok(readFileSync(join(site, VENDOR, 'client.js')).equals(readFileSync(join(packageRoot, 'client.js'))));
+    for (const name of ['codemirror', '@codemirror/view', 'astro']) {
+        assert.equal(JSON.parse(readFileSync(join(site, 'node_modules', name, 'package.json'), 'utf8')).name, name);
+    }
+    assert.deepEqual(readdirSync(join(site, VENDOR)).filter((name) => name === 'node_modules'), []);
 
     const page = await fetch(editorUrl);
     assert.equal(page.status, 200);
     const html = await page.text();
-    // Installed in the project, so Vite serves it from node_modules
-    assert.match(html, /<script type="module" src="\/node_modules\/astro-drafts-editor\/client\.js">/);
-    assert.equal((await fetch(new URL('/node_modules/astro-drafts-editor/client.js', editorUrl))).status, 200);
+    // Inside the project, so Vite serves it from there
+    assert.match(html, /<script type="module" src="\/vendor\/astro-drafts-editor\/client\.js">/);
+    const client = await fetch(new URL('/vendor/astro-drafts-editor/client.js', editorUrl));
+    assert.equal(client.status, 200);
+    assert.match(await client.text(), /from\s*["']\/node_modules\/\.vite\/deps\//);
 
     const { drafts } = await (await fetch(new URL('api/drafts', editorUrl))).json();
     assert.deepEqual(drafts.map((d) => d.slug).sort(), ['needs-a-fix', 'plain-markdown', 'welcome']);

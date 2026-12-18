@@ -1,7 +1,7 @@
 // The demo site: copies demo/ somewhere it can run, and finds the npm and
 // astro commands to run it with. Used by bin/astro-drafts-editor.mjs and the
 // tests.
-import { cpSync, existsSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,6 @@ export const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..'
 export const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
 
 export const DEMO_NAME = 'astro-drafts-editor-demo';
-const REPO = 'HuNtErJ1324/astro-drafts-editor';
 // The draft the editor opens first (it opens the most recently edited one)
 const FIRST_DRAFT = 'welcome.mdx';
 // demo/astro.config.mjs loads the integration from this repo's working tree;
@@ -18,21 +17,19 @@ const FIRST_DRAFT = 'welcome.mdx';
 const LOCAL_IMPORT = "import draftsEditor from '../integration.mjs';";
 const PACKAGE_IMPORT = "import draftsEditor from 'astro-drafts-editor';";
 
+// A scaffolded demo installs the editor from a copy of this package in its
+// own vendor/ folder, so it always runs the editor that npx fetched, with no
+// release tag to look up and no second download
+export const VENDOR = 'vendor/astro-drafts-editor';
+export const EDITOR_SPEC = `file:${VENDOR}`;
+// The files a site runs: the package's files minus the demo command (bin/)
+// and demo/, plus the license
+const EDITOR_FILES = [...pkg.files.filter((file) => !file.endsWith('/')), 'LICENSE'];
+
 // A clone of the repo (npm run demo) rather than an installed package (npx)
 export const isClone = () => existsSync(join(packageRoot, '.git'));
 
-// What the scaffolded demo installs this package from: the release tag
-// matching this version, or ASTRO_DRAFTS_EDITOR_SPEC (any npm spec, or a
-// path to a packed tarball) to try an unreleased build
-export function editorSpec(env = process.env) {
-    const override = env.ASTRO_DRAFTS_EDITOR_SPEC;
-    if (override) {
-        return existsSync(override) ? `file:${resolve(override).replace(/\\/g, '/')}` : override;
-    }
-    return `github:${REPO}#v${pkg.version}`;
-}
-
-export function demoPackageJson(spec) {
+export function demoPackageJson() {
     const dev = pkg.devDependencies;
     return {
         name: DEMO_NAME,
@@ -50,7 +47,7 @@ export function demoPackageJson(spec) {
             astro: dev.astro
         },
         devDependencies: {
-            'astro-drafts-editor': spec
+            'astro-drafts-editor': EDITOR_SPEC
         }
     };
 }
@@ -78,28 +75,58 @@ export function readDemo(dir) {
     }
 }
 
+// package.json for the vendored copy: what npm needs to install its
+// dependencies and Node needs to import it, without the demo command
+export function vendorPackageJson() {
+    const { name, version, description, type, exports, author, license, repository, homepage, engines, peerDependencies, dependencies } = pkg;
+    return { name, version, description, type, exports, author, license, repository, homepage, engines, peerDependencies, dependencies };
+}
+
+// Copies this package's editor files into the demo's vendor/ folder, and
+// returns the names of those that changed. Changed files take effect the next
+// time astro dev starts; a changed package.json needs an npm install.
+export function vendorEditor(dir) {
+    const target = join(dir, VENDOR);
+    mkdirSync(target, { recursive: true });
+    const files = EDITOR_FILES
+        .filter((name) => existsSync(join(packageRoot, name)))
+        .map((name) => [name, readFileSync(join(packageRoot, name))]);
+    files.push(['package.json', Buffer.from(`${JSON.stringify(vendorPackageJson(), null, '\t')}\n`)]);
+    const changed = [];
+    for (const [name, content] of files) {
+        const file = join(target, name);
+        if (existsSync(file) && readFileSync(file).equals(content)) continue;
+        writeFileSync(file, content);
+        changed.push(name);
+    }
+    return changed;
+}
+
 // Makes a standalone demo project in `dir` that installs this package from
-// `spec`. `reset` replaces a demo made earlier (keeping its node_modules).
-export function scaffoldDemo(dir, { spec, reset = false }) {
+// a copy in its vendor/ folder. A demo made earlier keeps its drafts and gets
+// this package's editor files; `reset` starts it over (keeping node_modules).
+export function scaffoldDemo(dir, { reset = false } = {}) {
     const entries = existsSync(dir) ? readdirSync(dir) : [];
     const existing = readDemo(dir);
     if (entries.length > 0 && !existing) {
         throw new Error(`${dir} already exists and isn't a demo made by this command. Pick another directory.`);
     }
-    if (existing && !reset) return { created: false, spec: existing.devDependencies?.['astro-drafts-editor'] };
-    for (const name of entries) {
-        if (name !== 'node_modules') rmSync(join(dir, name), { recursive: true, force: true });
+    const created = !existing || reset;
+    if (created) {
+        for (const name of entries) {
+            if (name !== 'node_modules') rmSync(join(dir, name), { recursive: true, force: true });
+        }
+        copyDemo(dir);
+        const config = join(dir, 'astro.config.mjs');
+        const source = readFileSync(config, 'utf8');
+        if (!source.includes(LOCAL_IMPORT)) throw new Error(`demo/astro.config.mjs no longer contains ${LOCAL_IMPORT}`);
+        writeFileSync(config, source
+            .replace(/^\/\/ In your own site: .*\r?\n/m, '')
+            .replace(LOCAL_IMPORT, PACKAGE_IMPORT));
+        writeFileSync(join(dir, 'package.json'), `${JSON.stringify(demoPackageJson(), null, '\t')}\n`);
+        writeFileSync(join(dir, '.gitignore'), 'node_modules/\n.astro/\ndist/\n');
     }
-    copyDemo(dir);
-    const config = join(dir, 'astro.config.mjs');
-    const source = readFileSync(config, 'utf8');
-    if (!source.includes(LOCAL_IMPORT)) throw new Error(`demo/astro.config.mjs no longer contains ${LOCAL_IMPORT}`);
-    writeFileSync(config, source
-        .replace(/^\/\/ In your own site: .*\r?\n/m, '')
-        .replace(LOCAL_IMPORT, PACKAGE_IMPORT));
-    writeFileSync(join(dir, 'package.json'), `${JSON.stringify(demoPackageJson(spec), null, '\t')}\n`);
-    writeFileSync(join(dir, '.gitignore'), 'node_modules/\n.astro/\ndist/\n');
-    return { created: true, spec };
+    return { created, changed: vendorEditor(dir) };
 }
 
 // How to run npm without a shell (Node won't spawn npm.cmd on Windows

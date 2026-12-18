@@ -12,7 +12,7 @@ I built it for [my own site](https://justin-chae.org) and use it to write every 
 npx -y github:HuNtErJ1324/astro-drafts-editor demo
 ```
 
-This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts (one with a deliberate problem), installs it, and starts `astro dev` with the editor open at `/edit/`. It needs git, which npm uses to fetch the package from GitHub, and Node 22.23.4 or later, which current Astro releases ask for (on an older Node 22, npm warns `EBADENGINE`). The first run takes a couple of minutes while npm installs Astro. Ctrl+C stops it; run the same command again to pick up where you left off, which takes seconds, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
+This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts (one with a deliberate problem), installs it with a copy of the editor in its `vendor/` folder, and starts `astro dev` with the editor open at `/edit/`. It needs git, which npx uses to fetch the package from GitHub, and Node 22.23.4 or later, which current Astro releases ask for (on an older Node 22, npm warns `EBADENGINE`). The first run takes a minute or two while npm installs Astro. Ctrl+C stops it; run the same command again to pick up where you left off, which takes seconds, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
 
 From a clone of this repo, `npm install && npm run demo` runs the same demo against your working tree.
 
@@ -251,16 +251,7 @@ npm test                  # the API on a temporary site, the CLI, and the demo u
 npm run test:npx          # npm pack, then the npx demo from the tarball (slow; installs from npm)
 ```
 
-`npm run demo` loads the editor straight from the working tree: reload the page for changes to `client.js`, `editor.html` and `editor.css`, and restart it for changes to `integration.mjs`. The npx demo installs the editor from this version's `v<version>` tag on GitHub; to try a local build instead, `npm pack` and set `ASTRO_DRAFTS_EDITOR_SPEC` to the tarball's path.
-
-Because of that tag, a release goes: bump `version` in `package.json` and commit, then tag that commit and push both, say for 0.3.0:
-
-```bash
-git tag -a v0.3.0 -m "astro-drafts-editor 0.3.0"
-git push --follow-tags
-```
-
-CI fails a push to `main` whose version has no tag on GitHub yet, since `npx ... demo` can't install it until there is one.
+`npm run demo` loads the editor straight from the working tree: reload the page for changes to `client.js`, `editor.html` and `editor.css`, and restart it for changes to `integration.mjs`. The npx demo copies the editor files from the package npx fetched into the demo's `vendor/astro-drafts-editor/` and installs them from there, so the demo always runs that editor, with no release tag to keep in step. Running it again updates the copy and keeps the demo's drafts. To try a local build the same way, `npm pack`, then `npx -y ./astro-drafts-editor-<version>.tgz demo`.
 
 ## License
 

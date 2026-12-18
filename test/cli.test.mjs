@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { demoPackageJson, editorSpec, packageRoot, pkg, scaffoldDemo } from '../bin/demo.mjs';
+import { demoPackageJson, packageRoot, pkg, scaffoldDemo, VENDOR, vendorPackageJson } from '../bin/demo.mjs';
 
 const bin = fileURLToPath(new URL('../bin/astro-drafts-editor.mjs', import.meta.url));
 const cli = (...args) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8' });
@@ -40,30 +40,21 @@ describe('astro-drafts-editor', () => {
 });
 
 describe('the npx demo project', () => {
-    test('installs this version from its GitHub tag, or from ASTRO_DRAFTS_EDITOR_SPEC', () => {
-        assert.equal(editorSpec({}), `github:HuNtErJ1324/astro-drafts-editor#v${pkg.version}`);
-        assert.equal(editorSpec({ ASTRO_DRAFTS_EDITOR_SPEC: 'astro-drafts-editor@next' }), 'astro-drafts-editor@next');
-        const tarball = join(scratch, 'astro-drafts-editor-9.9.9.tgz');
-        writeFileSync(tarball, '');
-        assert.equal(editorSpec({ ASTRO_DRAFTS_EDITOR_SPEC: tarball }), `file:${tarball.replace(/\\/g, '/')}`);
-    });
-
-    test('depends on the Astro versions this repo is tested with', () => {
-        const json = demoPackageJson('github:example/spec');
+    test('installs the editor from its own vendor/ folder, next to the Astro versions this repo is tested with', () => {
+        const json = demoPackageJson();
+        assert.equal(json.devDependencies['astro-drafts-editor'], 'file:vendor/astro-drafts-editor');
         assert.equal(json.dependencies.astro, pkg.devDependencies.astro);
         assert.equal(json.dependencies['@astrojs/mdx'], pkg.devDependencies['@astrojs/mdx']);
         assert.equal(json.dependencies['@astrojs/markdown-remark'], pkg.devDependencies['@astrojs/markdown-remark']);
-        assert.equal(json.devDependencies['astro-drafts-editor'], 'github:example/spec');
     });
 
     test('is demo/ with the integration imported from the package', () => {
         const dir = join(scratch, 'fresh');
-        const result = scaffoldDemo(dir, { spec: 'file:../editor.tgz' });
-        assert.deepEqual(result, { created: true, spec: 'file:../editor.tgz' });
+        const result = scaffoldDemo(dir);
+        assert.equal(result.created, true);
         const config = readFileSync(join(dir, 'astro.config.mjs'), 'utf8');
         assert.match(config, /^import draftsEditor from 'astro-drafts-editor';$/m);
         assert.doesNotMatch(config, /integration\.mjs|In your own site/);
-        assert.equal(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).devDependencies['astro-drafts-editor'], 'file:../editor.tgz');
         for (const file of ['tsconfig.json', 'src/content.config.ts', 'src/components/Callout.astro', 'src/styles/drafts-editor.css', 'src/content/blog/hello-world.md', '.gitignore']) {
             assert.ok(existsSync(join(dir, file)), file);
         }
@@ -74,16 +65,44 @@ describe('the npx demo project', () => {
         assert.equal(newest, 'welcome.mdx');
     });
 
-    test('reuses a demo made earlier, and --reset starts it over but keeps node_modules', () => {
+    test("vendors this package's editor files, without the demo command or devDependencies", () => {
+        const dir = join(scratch, 'vendored');
+        const { changed } = scaffoldDemo(dir);
+        const vendor = join(dir, VENDOR);
+        const files = ['integration.mjs', 'client.js', 'editor.html', 'editor.css', 'remark-source-lines.mjs', 'LICENSE'];
+        assert.deepEqual(readdirSync(vendor).sort(), [...files, 'package.json'].sort());
+        assert.deepEqual(changed.sort(), [...files, 'package.json'].sort());
+        for (const file of files) {
+            assert.ok(readFileSync(join(vendor, file)).equals(readFileSync(join(packageRoot, file))), file);
+        }
+        const json = JSON.parse(readFileSync(join(vendor, 'package.json'), 'utf8'));
+        assert.deepEqual(json, vendorPackageJson());
+        assert.equal(json.name, 'astro-drafts-editor');
+        assert.equal(json.version, pkg.version);
+        assert.deepEqual(json.exports, pkg.exports);
+        assert.deepEqual(json.dependencies, pkg.dependencies);
+        assert.deepEqual(json.peerDependencies, pkg.peerDependencies);
+        // npm installs a linked package's devDependencies, and its bin would point nowhere
+        for (const key of ['devDependencies', 'bin', 'scripts', 'files']) assert.equal(json[key], undefined, key);
+    });
+
+    test('reuses a demo made earlier with its edits, updating only the editor; --reset starts it over but keeps node_modules', () => {
         const dir = join(scratch, 'again');
-        scaffoldDemo(dir, { spec: 'file:old.tgz' });
+        scaffoldDemo(dir);
         writeFileSync(join(dir, 'drafts', 'welcome.mdx'), 'edited');
         mkdirSync(join(dir, 'node_modules', 'astro'), { recursive: true });
 
-        assert.deepEqual(scaffoldDemo(dir, { spec: 'file:new.tgz' }), { created: false, spec: 'file:old.tgz' });
+        assert.deepEqual(scaffoldDemo(dir), { created: false, changed: [] });
         assert.equal(readFileSync(join(dir, 'drafts', 'welcome.mdx'), 'utf8'), 'edited');
 
-        assert.deepEqual(scaffoldDemo(dir, { spec: 'file:new.tgz', reset: true }), { created: true, spec: 'file:new.tgz' });
+        // A demo made by another version of this package
+        writeFileSync(join(dir, VENDOR, 'client.js'), '// older\n');
+        assert.deepEqual(scaffoldDemo(dir), { created: false, changed: ['client.js'] });
+        assert.ok(readFileSync(join(dir, VENDOR, 'client.js')).equals(readFileSync(join(packageRoot, 'client.js'))));
+        assert.equal(readFileSync(join(dir, 'drafts', 'welcome.mdx'), 'utf8'), 'edited');
+
+        const reset = scaffoldDemo(dir, { reset: true });
+        assert.equal(reset.created, true);
         assert.notEqual(readFileSync(join(dir, 'drafts', 'welcome.mdx'), 'utf8'), 'edited');
         assert.ok(existsSync(join(dir, 'node_modules', 'astro')));
     });
@@ -92,7 +111,7 @@ describe('the npx demo project', () => {
         const dir = join(scratch, 'someone-elses');
         mkdirSync(dir);
         writeFileSync(join(dir, 'notes.txt'), 'keep me');
-        assert.throws(() => scaffoldDemo(dir, { spec: 'x', reset: true }), /isn't a demo made by this command/);
+        assert.throws(() => scaffoldDemo(dir, { reset: true }), /isn't a demo made by this command/);
         assert.deepEqual(readdirSync(dir), ['notes.txt']);
     });
 });

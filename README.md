@@ -29,7 +29,7 @@ From a clone of this repo, `npm install && npm run demo` runs the same demo agai
 
 ## Install
 
-Requires Astro 7, `@astrojs/mdx` for `.mdx` drafts, and Node 22.12+ (22.23.4+ gets the newest Astro and avoids npm's `EBADENGINE` warnings). The [demo site](demo/) is a complete working setup to copy from.
+Requires Astro 7, `@astrojs/mdx` for `.mdx` drafts, and Node 22.12+ (22.23.4+ gets the newest Astro and avoids npm's `EBADENGINE` warnings). On the newest Astro, 7.5, `astro dev` has to be restarted before it can render a new `.mdx` draft: see [Troubleshooting](#troubleshooting). The [demo site](demo/) is a complete working setup to copy from.
 
 ```bash
 npm install -D github:HuNtErJ1324/astro-drafts-editor @astrojs/markdown-remark

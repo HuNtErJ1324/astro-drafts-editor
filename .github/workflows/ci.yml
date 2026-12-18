@@ -36,7 +36,9 @@ jobs:
   # The lockfile pins the Astro versions above; this checks the newest ones,
   # which sites that add the editor may run. (The demo stays below Astro 7.5,
   # whose dev server needs a restart to render a new MDX file; under 7.5 that
-  # one test runs as a todo, so it shows up here without failing the job.)
+  # one test runs as a todo, so it shows up here without failing the job. The
+  # log still ends with a "failing tests" block that lists it, marked KNOWN
+  # UPSTREAM BUG; "fail 0" in the summary above it is what counts.)
   astro-latest:
     name: Latest Astro
     runs-on: ubuntu-latest

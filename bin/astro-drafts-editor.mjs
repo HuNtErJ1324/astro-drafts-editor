@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { astroBin, copyDemo, isClone, npmCommand, packageRoot, pkg, scaffoldDemo, VENDOR } from './demo.mjs';
+import { astroBin, copyDemo, fullPath, isClone, npmCommand, packageRoot, pkg, scaffoldDemo, VENDOR } from './demo.mjs';
 
 const USAGE = `Usage: astro-drafts-editor [demo] [dir] [options]
 
@@ -97,6 +97,8 @@ function run(command, args, options) {
 }
 
 async function startAstro(projectDir, siteDir) {
+    projectDir = fullPath(projectDir);
+    siteDir = fullPath(siteDir);
     let bin;
     try {
         bin = astroBin(projectDir);
@@ -141,17 +143,19 @@ async function main() {
         console.log(`Using the demo made earlier in ${label} (--reset starts it over).`);
         if (result.changed.length > 0) console.log(`Updated the editor in ${VENDOR}/ to this one (${pkg.version}).`);
     }
-    const installed = ['astro', 'astro-drafts-editor'].every((name) => existsSync(join(dir, 'node_modules', name, 'package.json')));
+    // npm links node_modules/astro-drafts-editor to vendor/ by the path it ran in, so it runs in the full one too
+    const site = fullPath(dir);
+    const installed = ['astro', 'astro-drafts-editor'].every((name) => existsSync(join(site, 'node_modules', name, 'package.json')));
     if (result.created || result.changed.includes('package.json') || !installed) {
         console.log('Installing Astro and the editor...');
         const npm = npmCommand();
-        const code = await run(npm.command, [...npm.args, 'install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: dir, shell: npm.shell });
+        const code = await run(npm.command, [...npm.args, 'install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: site, shell: npm.shell });
         if (code !== 0 && interrupted) process.exit(130);
         if (code !== 0) fail(`npm install failed in ${label} (exit code ${code}). Fix the error above, then run this again.`);
     }
     console.log(`Its drafts are in ${join(dir, 'drafts')}`);
     console.log(`Later: cd ${/\s/.test(label) ? `"${label}"` : label} && npm run dev, then open /edit/`);
-    await startAstro(dir, dir);
+    await startAstro(site, site);
 }
 
 main().catch((err) => fail(err.stack ?? String(err)));

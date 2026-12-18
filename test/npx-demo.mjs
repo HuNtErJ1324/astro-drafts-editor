@@ -57,8 +57,9 @@ test('npx <tarball> demo scaffolds, installs and serves the editor', { timeout: 
     assert.equal(project.devDependencies['astro-drafts-editor'], `file:${VENDOR}`);
     assert.match(readFileSync(join(site, 'astro.config.mjs'), 'utf8'), /from 'astro-drafts-editor'/);
     // npm links the package to the copy in vendor/, whose dependencies it
-    // installs in the demo's node_modules, next to the one Astro
-    assert.equal(realpathSync(join(site, 'node_modules', 'astro-drafts-editor')), realpathSync(join(site, VENDOR)));
+    // installs in the demo's node_modules, next to the one Astro. (The native
+    // realpath spells out 8.3 short names, as in the Windows runners' TEMP.)
+    assert.equal(realpathSync.native(join(site, 'node_modules', 'astro-drafts-editor')), realpathSync.native(join(site, VENDOR)));
     assert.equal(JSON.parse(readFileSync(join(site, 'node_modules', 'astro-drafts-editor', 'package.json'), 'utf8')).version, pkg.version);
     assert.ok(readFileSync(join(site, VENDOR, 'client.js')).equals(readFileSync(join(packageRoot, 'client.js'))));
     for (const name of ['codemirror', '@codemirror/view', 'astro']) {

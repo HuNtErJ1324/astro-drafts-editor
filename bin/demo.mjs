@@ -1,7 +1,7 @@
 // The demo site: copies demo/ somewhere it can run, and finds the npm and
 // astro commands to run it with. Used by bin/astro-drafts-editor.mjs and the
 // tests.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -174,6 +174,21 @@ export function npmCommand(env = process.env) {
     if (cli) return { command: process.execPath, args: [cli], shell: false };
     // Fixed arguments only, so a shell is safe here
     return { command: 'npm', args: [], shell: process.platform === 'win32' };
+}
+
+// `dir` as Windows spells it in full. A path with an 8.3 short name in it
+// (C:\Users\RUNNER~1\..., as some TEMP folders are) is the same folder to
+// Windows, but Vite resolves files to the long name, finds the dependencies it
+// prebundled outside a project with the short one, and serves them from
+// /@fs/ instead of /node_modules/.vite/deps/. Network drives keep their letter.
+export function fullPath(dir) {
+    if (process.platform !== 'win32') return dir;
+    try {
+        const real = realpathSync.native(dir);
+        return real.startsWith('\\\\') ? dir : real;
+    } catch {
+        return dir;
+    }
 }
 
 // Astro's CLI script, as installed for the project in `dir`

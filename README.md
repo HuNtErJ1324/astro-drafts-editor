@@ -12,7 +12,7 @@ I built it for [my own site](https://justin-chae.org) and use it to write every 
 npx -y github:HuNtErJ1324/astro-drafts-editor demo
 ```
 
-This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts, installs it with a copy of the editor in its `vendor/` folder, and starts `astro dev` with the editor open at `/edit/`. One draft has a deliberate problem: the editor flags it, and its preview is Astro's error overlay, with the same error in the terminal. It needs git, which npx uses to fetch the package from GitHub, and Node 22.23.4 or later, which current Astro releases ask for (on an older Node 22, npm warns `EBADENGINE`). The first run takes a minute or two while npm installs Astro. Ctrl+C stops it; run the same command again to pick up where you left off, which takes seconds, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
+This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts, installs it with a copy of the editor in its `vendor/` folder, and starts `astro dev` with the editor open at `/edit/`. One draft has a deliberate problem: the editor flags it, and its preview is Astro's error overlay, with the same error in the terminal. It needs git, which npx uses to fetch the package from GitHub, and Node 22.12+ (22.23.4+ gets the newest Astro and avoids npm's `EBADENGINE` warnings). The first run takes a minute or two while npm installs Astro. Ctrl+C stops it; run the same command again to pick up where you left off, which takes seconds, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
 
 From a clone of this repo, `npm install && npm run demo` runs the same demo against your working tree.
 
@@ -29,7 +29,7 @@ From a clone of this repo, `npm install && npm run demo` runs the same demo agai
 
 ## Install
 
-Requires Astro 7, `@astrojs/mdx` for `.mdx` drafts, and Node 22.12+. The [demo site](demo/) is a complete working setup to copy from.
+Requires Astro 7, `@astrojs/mdx` for `.mdx` drafts, and Node 22.12+ (22.23.4+ gets the newest Astro and avoids npm's `EBADENGINE` warnings). The [demo site](demo/) is a complete working setup to copy from.
 
 ```bash
 npm install -D github:HuNtErJ1324/astro-drafts-editor @astrojs/markdown-remark
@@ -210,6 +210,26 @@ The editor is dark ([Rosé Pine](https://rosepinetheme.com)) with the system mon
 
 The demo's [`src/styles/drafts-editor.css`](demo/src/styles/drafts-editor.css) switches the editor to Rosé Pine Moon this way.
 
+### Astro's blog template
+
+A site made with `npm create astro@latest -- --template blog` dates its posts with `pubDate:` rather than `date:`, needs a `description`, and keeps layout parts (`Header`, `Footer`, ...) in `src/components/`, which would fill the insert menu. Give its `drafts` collection the same schema as `blog`, and the editor these options:
+
+```js
+draftsEditor({
+	required: ['title', 'description', 'pubDate'],
+	template: ({ title, date }) => `---\ntitle: ${JSON.stringify(title)}\ndescription: ""\npubDate: ${date}\n---\n\n`,
+	// The publish button only dates a date: line
+	publish: ({ source, date }) => ({
+		source: source.replace(/^pubDate:.*$/m, `pubDate: ${date}`),
+		notes: [`Set its pubDate to ${date}.`]
+	}),
+	// Or a folder of components meant for posts
+	components: false
+})
+```
+
+The publish banner then also says the draft has no `date:` line, and **keep its date** doesn't keep `pubDate`.
+
 ## Keys
 
 | Key | |
@@ -224,7 +244,7 @@ The demo's [`src/styles/drafts-editor.css`](demo/src/styles/drafts-editor.css) s
 
 ## Security
 
-The editor reads and writes files in your project, so it only exists on the dev server and the integration does nothing in a build. Write requests need a custom header, which a page from another origin can only send after a CORS preflight. Vite answers preflights only from pages on `localhost` and `127.0.0.1`, so websites can't use the editor's API, but a page served by another dev server on your machine can read and write your drafts. To shut those out too, turn CORS off on the dev server as the demo does, unless something else you run needs it:
+The editor reads and writes files in your project, so it only exists on the dev server and the integration does nothing in a build. Write requests need a custom header, which a page from another origin can only send after a CORS preflight. Vite answers preflights only from local pages (`localhost` and `*.localhost`, `127.0.0.1`, `[::1]`, any port), so websites can't use the editor's API, but a page served by another dev server on your machine can read and write your drafts. To shut those out too, turn CORS off on the dev server as the demo does, unless something else you run needs it:
 
 ```js
 // astro.config.mjs

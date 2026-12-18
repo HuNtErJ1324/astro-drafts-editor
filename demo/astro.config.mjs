@@ -41,9 +41,10 @@ export default defineConfig({
 		mdx()
 	],
 	vite: {
-		// Vite answers CORS preflights from any page on localhost by default,
-		// so a page from another dev server on this machine could use the
-		// editor's API. Without CORS only the editor's own page can.
+		// Vite answers CORS preflights from any local page by default
+		// (localhost, *.localhost, 127.0.0.1, [::1], any port), so a page from
+		// another dev server on this machine could use the editor's API.
+		// Without CORS only the editor's own page can.
 		server: { cors: false }
 	},
 	markdown: {

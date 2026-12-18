@@ -253,6 +253,15 @@ npm run test:npx          # npm pack, then the npx demo from the tarball (slow; 
 
 `npm run demo` loads the editor straight from the working tree: reload the page for changes to `client.js`, `editor.html` and `editor.css`, and restart it for changes to `integration.mjs`. The npx demo installs the editor from this version's `v<version>` tag on GitHub; to try a local build instead, `npm pack` and set `ASTRO_DRAFTS_EDITOR_SPEC` to the tarball's path.
 
+Because of that tag, a release goes: bump `version` in `package.json` and commit, then tag that commit and push both, say for 0.3.0:
+
+```bash
+git tag -a v0.3.0 -m "astro-drafts-editor 0.3.0"
+git push --follow-tags
+```
+
+CI fails a push to `main` whose version has no tag on GitHub yet, since `npx ... demo` can't install it until there is one.
+
 ## License
 
 MIT

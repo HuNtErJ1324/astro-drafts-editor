@@ -67,3 +67,22 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:npx
+
+  # The npx demo installs the editor from the tag for this version
+  # (github:HuNtErJ1324/astro-drafts-editor#v<version>, in bin/demo.mjs), so
+  # each version on main needs its tag on GitHub
+  release-tag:
+    name: Tag for this version
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that GitHub has the v<version> tag
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          if [ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "::error::package.json is at $tag, but GitHub has no $tag tag, so npx ... demo can't install the editor. Tag the release and push it: git tag -a $tag -m \"astro-drafts-editor ${tag#v}\" && git push origin $tag"
+            exit 1
+          fi
+          echo "GitHub has $tag."

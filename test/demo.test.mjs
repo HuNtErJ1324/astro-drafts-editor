@@ -4,7 +4,7 @@
 // (default 14321; Astro moves to the next free one if it's taken).
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, test } from 'node:test';
@@ -133,6 +133,55 @@ describe('demo under astro dev', () => {
     });
 });
 
+describe("the demo's editor options", () => {
+    const editorHeaders = { 'X-Drafts-Editor': '1', 'Content-Type': 'application/json' };
+
+    test('css: loads its theme after the editor stylesheet', async () => {
+        const page = await get('');
+        assert.match(page.text, /<link rel="stylesheet" href="\/edit\/editor\.css">\s*<link rel="stylesheet" href="\/edit\/theme-0\.css">/);
+        const theme = await get('theme-0.css');
+        assert.equal(theme.status, 200);
+        assert.match(theme.type, /^text\/css/);
+        assert.equal(theme.text, readFileSync(join(dir, 'src', 'styles', 'drafts-editor.css'), 'utf8'));
+    });
+
+    test('required: flags a draft without a date', async () => {
+        const file = join(dir, 'drafts', 'undated.md');
+        writeFileSync(file, '---\ntitle: "Undated"\n---\n\nText.\n');
+        try {
+            const { problems } = JSON.parse((await get('api/drafts/undated')).text);
+            assert.deepEqual(problems.map((p) => p.message), ['Front matter is missing `date`.']);
+        } finally {
+            rmSync(file);
+        }
+    });
+
+    test('template and publish: a new draft has a todo line, which publishing takes out', async () => {
+        const today = new Date().toLocaleDateString('en-CA');
+        const created = await get('api/drafts', {
+            method: 'POST',
+            headers: editorHeaders,
+            body: JSON.stringify({ slug: 'from-the-test', title: 'From the test', format: 'md' })
+        });
+        assert.equal(created.status, 201, created.text);
+        assert.equal(
+            readFileSync(join(dir, 'drafts', 'from-the-test.md'), 'utf8'),
+            `---\ntitle: "From the test"\ndescription: ""\ndate: ${today}\ntodo: "Write it."\n---\n\n`
+        );
+
+        const published = await get('api/drafts/from-the-test/publish', { method: 'POST', headers: editorHeaders, body: '{}' });
+        assert.equal(published.status, 200, published.text);
+        const { file, notes } = JSON.parse(published.text);
+        assert.equal(file, 'src/content/blog/from-the-test.md');
+        assert.deepEqual(notes, ['Took out its todo: line, which only drafts carry.']);
+        assert.equal(
+            readFileSync(join(dir, file), 'utf8'),
+            `---\ntitle: "From the test"\ndescription: ""\ndate: ${today}\n---\n\n`
+        );
+        assert.equal(existsSync(join(dir, 'drafts', 'from-the-test.md')), false);
+    });
+});
+
 describe('demo under astro build', () => {
     test('builds the published post and leaves every draft out', { timeout: 240_000 }, async () => {
         await stop(server);
@@ -141,6 +190,8 @@ describe('demo under astro build', () => {
         const dist = join(dir, 'dist');
         const post = readFileSync(join(dist, 'blog', 'hello-world', 'index.html'), 'utf8');
         assert.doesNotMatch(post, /data-line/);
+        // Published through the editor above, so it's a post now
+        assert.match(readFileSync(join(dist, 'blog', 'from-the-test', 'index.html'), 'utf8'), /From the test/);
         for (const slug of ['welcome', 'plain-markdown', 'needs-a-fix']) {
             assert.equal(existsSync(join(dist, 'blog', slug)), false, slug);
         }

@@ -63,7 +63,7 @@ describe('the npx demo project', () => {
         assert.match(config, /^import draftsEditor from 'astro-drafts-editor';$/m);
         assert.doesNotMatch(config, /integration\.mjs|In your own site/);
         assert.equal(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).devDependencies['astro-drafts-editor'], 'file:../editor.tgz');
-        for (const file of ['tsconfig.json', 'src/content.config.ts', 'src/components/Callout.astro', 'src/content/blog/hello-world.md', '.gitignore']) {
+        for (const file of ['tsconfig.json', 'src/content.config.ts', 'src/components/Callout.astro', 'src/styles/drafts-editor.css', 'src/content/blog/hello-world.md', '.gitignore']) {
             assert.ok(existsSync(join(dir, file)), file);
         }
         const drafts = readdirSync(join(dir, 'drafts'));

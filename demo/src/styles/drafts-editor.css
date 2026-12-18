@@ -1,0 +1,15 @@
+/* The editor's theme, loaded after its own editor.css through the css option
+   in astro.config.mjs. It swaps the editor's default Rosé Pine for Rosé Pine
+   Moon, the palette of this blog's dark mode, by setting the tokens at the
+   top of editor.css. Only the editor page loads it; the site never does. */
+
+:root {
+	--bg: #232136;
+	--bg-raised: #2a273f;
+	--bg-inset: #393552;
+	--border: #44415a;
+	--border-bright: #56526e;
+	--highlight-low: #2a283e;
+	--rose: #ea9a97;
+	--pine: #3e8fb0;
+}

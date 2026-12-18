@@ -13,10 +13,11 @@ These are the files to copy into your own site:
 
 | File | What it does |
 |---|---|
-| `astro.config.mjs` | `draftsEditor()` before `mdx()`, a few insert-menu snippets, and the `unified()` Markdown processor that scroll sync needs |
+| `astro.config.mjs` | `draftsEditor()` before `mdx()`, with the options a site is most likely to set: required front matter keys, the template for **+ new**, a `publish` hook that takes out a draft's `todo:` line, a theme, and insert-menu snippets. Also the `unified()` Markdown processor that scroll sync needs |
 | `tsconfig.json` | The `@/` alias the editor writes component imports with |
 | `src/content.config.ts` | A `drafts` collection that only loads under `astro dev` |
 | `src/pages/blog/[...slug].astro` | The page that renders posts and, under `astro dev`, drafts |
 | `src/components/Callout.astro` | A component for the insert menu |
+| `src/styles/drafts-editor.css` | The editor theme the `css` option loads: Rosé Pine Moon, to match the blog's dark mode |
 
 A build (`npm run build` in the npx demo) leaves the drafts out: `dist/` gets only the published post.

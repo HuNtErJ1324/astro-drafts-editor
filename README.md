@@ -189,6 +189,8 @@ publish: ({ source }) => ({
 })
 ```
 
+The demo's [`astro.config.mjs`](demo/astro.config.mjs) has a working one, which takes a `todo:` line out of the front matter.
+
 ### Theme
 
 The editor is dark ([Rosé Pine](https://rosepinetheme.com)) with the system monospace font. To change either, pass a stylesheet in `css` that sets the tokens in `editor.css`:
@@ -205,6 +207,8 @@ The editor is dark ([Rosé Pine](https://rosepinetheme.com)) with the system mon
 	--rose: #f5a97f;
 }
 ```
+
+The demo's [`src/styles/drafts-editor.css`](demo/src/styles/drafts-editor.css) switches the editor to Rosé Pine Moon this way.
 
 ## Keys
 

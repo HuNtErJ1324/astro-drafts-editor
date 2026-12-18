@@ -959,7 +959,14 @@ view.scrollDOM.addEventListener('scroll', rememberPosition, { passive: true });
 const frames = [...document.querySelectorAll('.frame')];
 let front = frames[0];
 let back = frames[1];
-const prepared = new WeakSet();
+// The frames whose current document prepareFrame() has set up. It keeps the
+// document, since a frame can load a new one by itself (a reload).
+const preparedDocs = new WeakMap();
+const prepared = {
+    has: (frame) => preparedDocs.get(frame) === frame.contentDocument,
+    add: (frame) => preparedDocs.set(frame, frame.contentDocument),
+    delete: (frame) => preparedDocs.delete(frame)
+};
 const pointCache = new WeakMap();
 let previewToken = 0;
 let previewBusy = false;
@@ -1395,7 +1402,10 @@ async function refreshPreview() {
     }
 }
 
-// The front frame navigated away (a vim `h`/`l` key, a form): bring it back
+// The front frame navigated away (a vim `h`/`l` key, a form): bring it back.
+// If it reloaded the draft's preview by itself (a full reload from Vite,
+// whose client a site's stylesheet can bring into the preview), set up the
+// new document as a render would.
 for (const frame of frames) {
     frame.addEventListener('load', () => {
         if (frame !== front || !draft.slug) return;
@@ -1405,7 +1415,14 @@ for (const frame of frames) {
         } catch {
             // Cross-origin: certainly not the preview
         }
-        if (href !== 'about:blank' && !href.includes(`${BASE}preview/`)) refreshPreview();
+        if (href !== 'about:blank' && !href.includes(`${BASE}preview/`)) {
+            refreshPreview();
+        } else if (href.includes(`${BASE}preview/${draft.slug}/`) && !prepared.has(frame)
+            && !frame.contentDocument.querySelector('meta[name="drafts-editor-error"]')) {
+            invalidatePoints(frame);
+            prepareFrame(frame);
+            highlightActive();
+        }
     });
 }
 

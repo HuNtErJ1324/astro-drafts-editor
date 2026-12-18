@@ -1,7 +1,8 @@
-// The editor page (client.js) in headless Chrome, typing into a draft of the
-// demo under astro dev, with the test deciding when the editor's requests
-// get their answers. Covers how saving and reading the draft back race in
-// the browser. Needs Chrome or Edge, or CHROME_PATH set to another Chromium;
+// The editor page (client.js) in headless Chrome, on a fresh copy of the demo
+// under astro dev. Covers the first page load after a cold start, when the
+// preview reloads itself, and how saving and reading the draft back race in
+// the browser, with the test deciding when the editor's requests get their
+// answers. Needs Chrome or Edge, or CHROME_PATH set to another Chromium;
 // without one it's skipped, except in CI. ASTRO_DRAFTS_EDITOR_UI_TEST_PORT
 // picks the dev server's port (default 14323).
 import assert from 'node:assert/strict';
@@ -86,6 +87,61 @@ async function until(check, message, ms = 15_000) {
         await delay(50);
     }
 }
+
+// Runs first, so the page it opens is the dev server's first browser. On a
+// cold start Astro's first content sync asks Vite for a full reload before
+// any browser is connected, and Vite hands that to the first page that
+// connects: the preview, whose stylesheet module loads Vite's client. The
+// preview then reloads itself, and the editor has to set up the new document
+// again (double-click to source, scroll sync, links) as it does a render.
+describe('the first page load after a cold start', { skip }, () => {
+    test('double-clicking the preview moves the cursor there, also after the preview reloads itself', { timeout: 90_000 }, async (t) => {
+        const page = await browser.newPage();
+        const errors = [];
+        page.on('pageerror', (err) => errors.push(err.message));
+        // Navigations of the preview frames: [time, url]
+        const loads = [];
+        page.on('framenavigated', (frame) => {
+            if (frame !== page.mainFrame()) loads.push([Date.now(), frame.url()]);
+        });
+        await page.addInitScript(INIT);
+        await page.goto(new URL('welcome', editorUrl).href);
+
+        const source = readFileSync(join(dir, 'drafts', 'welcome.mdx'), 'utf8').split('\n');
+        const lineOf = (start) => source.findIndex((line) => line.startsWith(start)) + 1;
+        const preview = async () => (await page.$('.frame.is-front')).contentFrame();
+        // Waits until the previews have stopped navigating for `quiet` ms
+        const settled = async (quiet = 1500) => {
+            await until(() => loads.length && Date.now() - loads[loads.length - 1][0] > quiet, "the preview didn't settle", 30_000);
+            await (await preview()).waitForLoadState('load');
+            await until(async () => (await preview()).locator('p[data-line]').first().isVisible(), 'the preview has no paragraphs');
+        };
+        const jump = async (text) => {
+            const line = lineOf(text);
+            assert.ok(line > 1, text);
+            await (await preview()).locator('p[data-line]', { hasText: text }).dblclick();
+            const at = () => page.textContent('#cursor-pos');
+            for (let waited = 0; waited < 3000 && !(await at()).startsWith(`Ln ${line},`); waited += 50) await delay(50);
+            assert.match(await at(), new RegExp(`^Ln ${line},`), `double-clicking "${text}" didn't move the cursor to its line`);
+        };
+
+        await settled();
+        const url = (await preview()).url();
+        const reloads = loads.filter(([, href]) => href === url).length - 1;
+        t.diagnostic(`the preview reloaded itself ${reloads} time(s) after the first render`);
+        await jump('Vim keys are on');
+
+        // The same reload, made on purpose, in case Astro or Vite stop sending it
+        const count = loads.length;
+        await (await preview()).evaluate(() => { setTimeout(() => window.location.reload()); });
+        await until(() => loads.length > count, "the preview didn't reload");
+        await settled();
+        assert.equal((await preview()).url(), url, 'the preview reloaded to the same render');
+        await jump('This post is a draft');
+        assert.deepEqual(errors, []);
+        await page.close();
+    });
+});
 
 // Opens `slug` in the editor, types " one", and resolves once the editor is
 // reading the draft back after that save: a read held until `release()`,

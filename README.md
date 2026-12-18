@@ -6,6 +6,16 @@ A browser editor for an Astro site's Markdown and MDX drafts. The source is on t
 
 I built it for [my own site](https://justin-chae.org) and use it to write every post there.
 
+## Try it in one command
+
+```bash
+npx -y github:HuNtErJ1324/astro-drafts-editor demo
+```
+
+This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts (one with a deliberate problem), installs it, and starts `astro dev` with the editor open at `/edit/`. It needs Node 22.12+ and git, which npm uses to fetch the package from GitHub. Ctrl+C stops it; run the same command again to pick up where you left off, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
+
+From a clone of this repo, `npm install && npm run demo` runs the same demo against your working tree.
+
 ## What it does
 
 - **Live preview of the real page.** It renders your own route for the draft (say `/blog/<slug>/`). Two iframes take turns, so each new render swaps in at the same scroll position with no flash.
@@ -19,25 +29,34 @@ I built it for [my own site](https://justin-chae.org) and use it to write every 
 
 ## Install
 
-Requires Astro 7 and Node 22.12+.
+Requires Astro 7, `@astrojs/mdx` for `.mdx` drafts, and Node 22.12+. The [demo site](demo/) is a complete working setup to copy from.
 
 ```bash
 npm install -D github:HuNtErJ1324/astro-drafts-editor
+mkdir drafts
 ```
+
+npm fetches the package from GitHub with git, so git has to be installed. It also installs `@astrojs/markdown-remark`, which the editor needs and Astro 7 no longer installs by default.
 
 ```js
 // astro.config.mjs
 import { defineConfig } from 'astro/config';
 import mdx from '@astrojs/mdx';
+import { unified } from '@astrojs/markdown-remark';
 import draftsEditor from 'astro-drafts-editor';
 
 export default defineConfig({
 	// Before mdx(), so its dev-only remark plugin reaches MDX too
-	integrations: [draftsEditor(), mdx()]
+	integrations: [draftsEditor(), mdx()],
+	markdown: {
+		// The remark/rehype processor, for exact scroll sync (Astro 7
+		// defaults to Sätteri, which the editor can only sync roughly)
+		processor: unified()
+	}
 });
 ```
 
-Run `npm run dev` and open <http://localhost:4321/edit/>.
+Then [make your site render drafts](#your-site-has-to-render-drafts), restart `npm run dev` (Astro's automatic restart after a config change doesn't always bring the editor back), and open <http://localhost:4321/edit/>. If 4321 is taken, Astro picks the next free port, and the `Drafts editor` line in its log has the URL.
 
 The editor writes component imports with an `@/` alias (`import Chart from '@/components/Chart.astro'`), so they still work after a draft moves from `drafts/` into `src/content/`. Astro reads aliases from `tsconfig.json`:
 
@@ -108,7 +127,7 @@ const { Content } = await render(entry);
 
 Keep drafts out of anything else a build generates too: listings, feeds, the sitemap. A build logs that the `drafts` collection is empty; that's expected.
 
-Scroll sync and jump-to-source map preview elements to source lines with a remark plugin the integration adds to `markdown.processor: unified({ remarkPlugins: [...] })`. With another Markdown processor the editor still works, but only syncs scrolling roughly.
+Scroll sync and jump-to-source map preview elements to source lines with a remark plugin the integration adds to `markdown.processor: unified({ remarkPlugins: [...] })`. With another Markdown processor the editor still works, but only syncs scrolling roughly, and the dev log says so.
 
 ## Options
 
@@ -208,6 +227,18 @@ The editor reads and writes files in your project, so it only exists on the dev 
 `integration.mjs` adds middleware to the dev server. `/edit/` serves `editor.html` with the client config, `/edit/preview/<slug>/` fetches your `preview` page and strips the Vite client and dev toolbar from it (so Astro's full-page reloads can't reset the preview; the editor reloads it itself), and `/edit/api/` lists, reads, saves, creates and publishes drafts and saves images. The integration taps Astro's reload and error messages to the browser and forwards them to the editor as server-sent events, and it watches the drafts folder for outside edits.
 
 `client.js` is the editor, built on [CodeMirror 6](https://codemirror.net) and [codemirror-vim](https://github.com/replit/codemirror-vim). Vite bundles it on the fly. MDX problems come from `@mdx-js/mdx` with GFM and your own remark plugins, and front matter from Astro's own parser, so the editor reads files the way your build does.
+
+## Development
+
+```bash
+npm install
+npm run demo              # the demo site, run from .demo/ (a scratch copy of demo/)
+npm run demo -- --reset   # the same, from a fresh copy
+npm test                  # the API on a temporary site, the CLI, and the demo under astro dev and astro build
+npm run test:npx          # npm pack, then the npx demo from the tarball (slow; installs from npm)
+```
+
+`npm run demo` loads the editor straight from the working tree: reload the page for changes to `client.js`, `editor.html` and `editor.css`, and restart it for changes to `integration.mjs`. The npx demo installs the editor from this version's `v<version>` tag on GitHub; to try a local build instead, `npm pack` and set `ASTRO_DRAFTS_EDITOR_SPEC` to the tarball's path.
 
 ## License
 

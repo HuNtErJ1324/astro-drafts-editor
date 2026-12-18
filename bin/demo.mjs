@@ -29,6 +29,12 @@ const EDITOR_FILES = [...pkg.files.filter((file) => !file.endsWith('/')), 'LICEN
 // A clone of the repo (npm run demo) rather than an installed package (npx)
 export const isClone = () => existsSync(join(packageRoot, '.git'));
 
+// The demo's Astro packages are this repo's devDependencies, which stay below
+// Astro 7.5 (and @astrojs/mdx 8.2, which needs it): from 7.5.0 to at least
+// 7.5.2, astro dev answers an MDX entry added while it runs with a 500
+// (UnknownContentCollectionError) until it restarts, editor or not, and MDX
+// is what "+ new" makes by default. npm picks the newest version in range that
+// supports the running Node: Astro 7.3.8 on Node 22.12, 7.4 on 22.22 and later.
 export function demoPackageJson() {
     const dev = pkg.devDependencies;
     return {

@@ -88,4 +88,22 @@ test('npx <tarball> demo scaffolds, installs and serves the editor', { timeout: 
     });
     assert.equal(saved.status, 200);
     assert.match(readFileSync(join(site, 'drafts', 'welcome.mdx'), 'utf8'), /Saved through the npx demo\./);
+
+    // The Astro npm picked for this Node renders an MDX draft made after an
+    // MDX page has rendered (Astro 7.5 doesn't until a restart; see bin/demo.mjs)
+    assert.equal((await fetch(new URL('/blog/welcome/', editorUrl))).status, 200);
+    const created = await fetch(new URL('api/drafts', editorUrl), {
+        method: 'POST',
+        headers: { 'X-Drafts-Editor': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slug: 'new-mdx', title: 'A new MDX draft', format: 'mdx' })
+    });
+    assert.equal(created.status, 201);
+    let post;
+    for (let waited = 0; waited < 15_000; waited += 250) {
+        post = await fetch(new URL('/blog/new-mdx/', editorUrl));
+        if (post.status === 200) break;
+        await delay(250);
+    }
+    const astro = JSON.parse(readFileSync(join(site, 'node_modules', 'astro', 'package.json'), 'utf8')).version;
+    assert.equal(post.status, 200, `a new MDX draft under Astro ${astro}`);
 });

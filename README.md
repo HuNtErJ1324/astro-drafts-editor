@@ -12,7 +12,7 @@ I built it for [my own site](https://justin-chae.org) and use it to write every 
 npx -y github:HuNtErJ1324/astro-drafts-editor demo
 ```
 
-This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts, installs it with a copy of the editor in its `vendor/` folder, and starts `astro dev` with the editor open at `/edit/`. One draft has a deliberate problem: the editor flags it, and its preview is Astro's error overlay, with the same error in the terminal. It needs git, which npx uses to fetch the package from GitHub, and Node 22.12+ (22.23.4+ gets the newest Astro and avoids npm's `EBADENGINE` warnings). The first run takes a minute or two while npm installs Astro. Ctrl+C stops it; run the same command again to pick up where you left off, which takes seconds, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
+This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts, installs it with a copy of the editor in its `vendor/` folder, and starts `astro dev` with the editor open at `/edit/`. One draft has a deliberate problem: the editor flags it, and its preview is Astro's error overlay, with the same error in the terminal. It needs git, which npx uses to fetch the package from GitHub, and Node 22.12+ (22.23.4+ avoids npm's `EBADENGINE` warnings). It installs the newest Astro your Node supports below 7.5, which has a [bug with new MDX files](#troubleshooting). The first run takes a minute or two while npm installs Astro. Ctrl+C stops it; run the same command again to pick up where you left off, which takes seconds, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
 
 From a clone of this repo, `npm install && npm run demo` runs the same demo against your working tree.
 
@@ -254,6 +254,10 @@ export default defineConfig({
 ```
 
 Uploads only accept images and only land in the `assets` folder. Anyone who can reach your dev server can edit your drafts, so be careful with `astro dev --host`, which opens it to your network.
+
+## Troubleshooting
+
+- **A new `.mdx` draft's preview fails with a 500 `UnknownContentCollectionError`.** Astro 7.5 (7.5.0 to at least 7.5.2) can't render an MDX file added while `astro dev` runs until you restart it, with or without this editor. `.md` drafts and MDX files that existed at startup are fine. Restart `npm run dev` after **+ new**, or use Astro 7.4 until a fixed release. The demo stays below 7.5 for this reason.
 
 ## How it works
 

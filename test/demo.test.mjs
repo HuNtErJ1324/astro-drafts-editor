@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, test } from 'node:test';
@@ -14,6 +15,13 @@ import { env, startDev, stop } from './dev-server.mjs';
 const port = process.env.ASTRO_DRAFTS_EDITOR_TEST_PORT ?? '14321';
 // Inside the repo, so the demo's '../integration.mjs' and node_modules resolve
 const dir = join(packageRoot, `.demo-test-${process.pid}`);
+
+// Astro 7.5 (7.5.0 to at least 7.5.2) answers an MDX entry added while astro
+// dev runs with a 500 until it restarts, editor or not, so the demo stays
+// below 7.5 (see bin/demo.mjs). Under 7.5, as in CI's latest-Astro job, that
+// test runs as a todo, which reports it without failing.
+const astroVersion = createRequire(join(packageRoot, 'package.json'))('astro/package.json').version;
+const newMdxBug = astroVersion.startsWith('7.5.') && `Astro ${astroVersion} renders a new MDX entry only after a restart`;
 
 let server;
 let editorUrl;
@@ -96,6 +104,30 @@ describe('demo under astro dev', () => {
             preview = (await get('preview/plain-markdown/')).text;
         }
         assert.match(preview, /A line added by the test\./);
+    });
+
+    test('a new MDX draft renders without restarting astro dev', { todo: newMdxBug }, async () => {
+        // After an MDX page has rendered, as the editor's would have
+        assert.equal((await get('/blog/welcome/')).status, 200);
+        const created = await get('api/drafts', {
+            method: 'POST',
+            headers: { 'X-Drafts-Editor': '1', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ slug: 'new-mdx', title: 'A new MDX draft', format: 'mdx' })
+        });
+        assert.equal(created.status, 201, created.text);
+        try {
+            // Astro's watcher adds it to the collection a moment later
+            let page;
+            for (let waited = 0; waited < 15_000; waited += 250) {
+                page = await get('/blog/new-mdx/');
+                if (page.status === 200) break;
+                await delay(250);
+            }
+            assert.equal(page.status, 200, page.text.slice(0, 500));
+            assert.match(page.text, /A new MDX draft/);
+        } finally {
+            rmSync(join(dir, 'drafts', 'new-mdx.mdx'), { force: true });
+        }
     });
 
     test('renders the published post and lists drafts on the home page', async () => {

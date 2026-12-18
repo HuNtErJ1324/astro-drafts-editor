@@ -247,11 +247,14 @@ Uploads only accept images and only land in the `assets` folder. Anyone who can 
 npm install
 npm run demo              # the demo site, run from .demo/ (a scratch copy of demo/)
 npm run demo -- --reset   # the same, from a fresh copy
-npm test                  # the API on a temporary site, the CLI, and the demo under astro dev and astro build
+npm test                  # the API on a temporary site, the CLI, the demo under astro dev and astro build,
+                          # and the editor page in a browser
 npm run test:npx          # npm pack, then the npx demo from the tarball (slow; installs from npm)
 ```
 
 `npm run demo` loads the editor straight from the working tree: reload the page for changes to `client.js`, `editor.html` and `editor.css`, and restart it for changes to `integration.mjs`. The npx demo copies the editor files from the package npx fetched into the demo's `vendor/astro-drafts-editor/` and installs them from there, so the demo always runs that editor, with no release tag to keep in step. Running it again updates the copy and keeps the demo's drafts. To try a local build the same way, `npm pack`, then `npx -y ./astro-drafts-editor-<version>.tgz demo`.
+
+The browser test drives the editor page in headless Chrome or Edge through [Playwright](https://playwright.dev). Without either it's skipped, or set `CHROME_PATH` to another Chromium.
 
 ## License
 

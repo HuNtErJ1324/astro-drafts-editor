@@ -3,32 +3,20 @@
 // drafts out. Set ASTRO_DRAFTS_EDITOR_TEST_PORT to pick the dev server's port
 // (default 14321; Astro moves to the next free one if it's taken).
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, test } from 'node:test';
 import { astroBin, copyDemo, packageRoot } from '../bin/demo.mjs';
+import { env, startDev, stop } from './dev-server.mjs';
 
 const port = process.env.ASTRO_DRAFTS_EDITOR_TEST_PORT ?? '14321';
 // Inside the repo, so the demo's '../integration.mjs' and node_modules resolve
 const dir = join(packageRoot, `.demo-test-${process.pid}`);
-const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', BROWSER: 'none' };
 
 let server;
-let output = '';
 let editorUrl;
-
-function stop(child) {
-    if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-    const exited = new Promise((resolve) => child.once('exit', resolve));
-    if (process.platform === 'win32') {
-        spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
-    } else {
-        process.kill(-child.pid, 'SIGTERM');
-    }
-    return exited;
-}
 
 async function get(path, init) {
     const res = await fetch(new URL(path, editorUrl), init);
@@ -38,22 +26,7 @@ async function get(path, init) {
 before(async () => {
     rmSync(dir, { recursive: true, force: true });
     copyDemo(dir);
-    server = spawn(process.execPath, [astroBin(packageRoot), 'dev', '--port', port], {
-        cwd: dir,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        // Its own process group, so stop() reaches Vite's helpers too
-        detached: process.platform !== 'win32'
-    });
-    server.stdout.on('data', (chunk) => { output += chunk; });
-    server.stderr.on('data', (chunk) => { output += chunk; });
-    // The integration logs the editor's URL once the server listens
-    for (let waited = 0; !editorUrl; waited += 250) {
-        if (server.exitCode !== null) assert.fail(`astro dev exited:\n${output}`);
-        if (waited > 120_000) assert.fail(`astro dev didn't start in 2 minutes:\n${output}`);
-        editorUrl = /Drafts editor: (http:\/\/\S+?\/edit\/)/.exec(output)?.[1];
-        await delay(250);
-    }
+    ({ child: server, editorUrl } = await startDev(dir, port));
 }, { timeout: 150_000 });
 
 after(async () => {

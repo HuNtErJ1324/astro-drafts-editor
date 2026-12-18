@@ -3,7 +3,9 @@ title: "A draft with a problem"
 date: 2026-12-10
 ---
 
-This draft uses the `Callout` component without importing it. The editor marks the line, counts the problem in the status bar (`F8` jumps to it), and **publish** refuses until it's fixed.
+This draft uses the `Callout` component without importing it, on purpose. The editor marks the line, counts the problem in the status bar (`F8` jumps to it), and **publish** refuses until it's fixed.
+
+The site can't render it either, so the preview shows Astro's error overlay instead of the page, and the terminal running the demo logs the same error each time the preview reloads. Both are expected here, and both stop once the import is in.
 
 <Callout type="warning">
   To fix it, add this line under the front matter:

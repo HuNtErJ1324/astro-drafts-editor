@@ -1,0 +1,35 @@
+---
+import { getCollection } from 'astro:content';
+import Base from '@/layouts/Base.astro';
+
+const byDate = (a: { data: { date: Date } }, b: { data: { date: Date } }) => b.data.date.valueOf() - a.data.date.valueOf();
+const posts = (await getCollection('blog')).sort(byDate);
+// Empty outside astro dev
+const drafts = (await getCollection('drafts')).sort(byDate);
+---
+
+<Base title="Margin Notes" description="A made-up blog for trying astro-drafts-editor.">
+	<h1>Posts</h1>
+	<ul class="post-list">
+		{posts.map((post) => (
+			<li>
+				<a href={`/blog/${post.id}/`}>{post.data.title}</a>
+				{post.data.description && <p>{post.data.description}</p>}
+			</li>
+		))}
+	</ul>
+
+	{drafts.length > 0 && (
+		<>
+			<h2>Drafts <span class="badge">astro dev only</span></h2>
+			<ul class="post-list">
+				{drafts.map((draft) => (
+					<li>
+						<a href={`/edit/${draft.id}`}>{draft.data.title}</a>
+						<p>Opens in the editor. Preview: <a href={`/blog/${draft.id}/`}>/blog/{draft.id}/</a></p>
+					</li>
+				))}
+			</ul>
+		</>
+	)}
+</Base>

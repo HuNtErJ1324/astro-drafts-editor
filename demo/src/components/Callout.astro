@@ -1,0 +1,48 @@
+---
+// A boxed aside for MDX posts: <Callout type="tip">Text</Callout>
+interface Props {
+	type?: 'note' | 'tip' | 'warning';
+	title?: string;
+}
+
+const labels = { note: 'Note', tip: 'Tip', warning: 'Warning' };
+const { type = 'note', title } = Astro.props;
+---
+
+<aside class:list={['callout', type]}>
+	<p class="callout-title">{title ?? labels[type]}</p>
+	<slot />
+</aside>
+
+<style>
+	.callout {
+		--tone: #56949f;
+		margin: 1.5rem 0;
+		padding: 0.75rem 1rem;
+		border-left: 4px solid var(--tone);
+		border-radius: 0.3rem;
+		background: color-mix(in srgb, var(--tone) 10%, transparent);
+	}
+
+	.tip {
+		--tone: #6aa56d;
+	}
+
+	.warning {
+		--tone: #d7827e;
+	}
+
+	.callout-title {
+		margin: 0 0 0.25rem;
+		color: var(--tone);
+		font-family: var(--font-ui);
+		font-size: 0.8rem;
+		font-weight: 700;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+	}
+
+	.callout :global(p:last-child) {
+		margin-bottom: 0;
+	}
+</style>

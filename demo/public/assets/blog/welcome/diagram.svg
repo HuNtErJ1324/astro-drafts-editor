@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 200" role="img" aria-labelledby="title">
+	<title id="title">The source pane feeds the preview pane</title>
+	<style>
+		text { font: 600 22px system-ui, -apple-system, 'Segoe UI', sans-serif; fill: #2b2a33; }
+		.small { font: 15px ui-monospace, Menlo, Consolas, monospace; fill: #6f6b7a; }
+		@media (prefers-color-scheme: dark) {
+			text { fill: #e0def4; }
+			.small { fill: #908caa; }
+		}
+	</style>
+	<rect x="20" y="40" width="220" height="120" rx="14" fill="#9ccfd8" fill-opacity="0.25" stroke="#56949f" stroke-width="3" />
+	<text x="130" y="95" text-anchor="middle">source</text>
+	<text class="small" x="130" y="125" text-anchor="middle">drafts/welcome.mdx</text>
+	<path d="M258 100h110" stroke="#b4637a" stroke-width="4" stroke-linecap="round" />
+	<path d="M356 86l22 14-22 14z" fill="#b4637a" />
+	<rect x="400" y="40" width="220" height="120" rx="14" fill="#ebbcba" fill-opacity="0.3" stroke="#d7827e" stroke-width="3" />
+	<text x="510" y="95" text-anchor="middle">preview</text>
+	<text class="small" x="510" y="125" text-anchor="middle">/blog/welcome/</text>
+</svg>

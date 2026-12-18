@@ -1,0 +1,12 @@
+---
+title: "A draft with a problem"
+date: 2026-12-10
+---
+
+This draft uses the `Callout` component without importing it. The editor marks the line, counts the problem in the status bar (`F8` jumps to it), and **publish** refuses until it's fixed.
+
+<Callout type="warning">
+  To fix it, add this line under the front matter:
+  `import Callout from '@/components/Callout.astro';`
+  Components picked from **insert ▾** get their import added for you.
+</Callout>

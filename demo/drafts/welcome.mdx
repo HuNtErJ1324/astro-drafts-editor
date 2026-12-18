@@ -1,0 +1,40 @@
+---
+title: "Welcome to the drafts editor"
+description: "A short tour, written in the editor itself."
+date: 2026-12-01
+---
+
+import Callout from '@/components/Callout.astro';
+
+This post is a draft: the file `drafts/welcome.mdx`. The left pane is that file, and the right pane is the page this site renders for it at `/blog/welcome/`. Type on the left and the right catches up when you pause.
+
+## Try these
+
+- Double-click a paragraph on the right to jump to its line on the left.
+- Select a word and press `Ctrl+B`, or use the **B** button.
+- Press `Ctrl+Shift+F` to add a footnote[^1].
+- Open **insert ▾** for a table, a code block or a `Callout`.
+- Paste or drop an image: it's saved under `public/assets/blog/welcome/`.
+
+<Callout type="tip">
+  There is no save button. Every pause saves to disk, and `:w` works too.
+</Callout>
+
+## Images
+
+![A box labelled source with an arrow to a box labelled preview](/assets/blog/welcome/diagram.svg)
+
+## Code
+
+Fenced code is highlighted by the site, as it would be in a build:
+
+```js
+export default defineConfig({
+	integrations: [draftsEditor(), mdx()],
+	markdown: { processor: unified() }
+});
+```
+
+When it reads well, **publish** moves it into `src/content/blog/` with today's date.
+
+[^1]: The editor numbers footnotes for you and puts their text at the end.

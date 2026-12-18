@@ -1,0 +1,22 @@
+# astro-drafts-editor demo
+
+A small made-up Astro blog wired up for [astro-drafts-editor](https://github.com/HuNtErJ1324/astro-drafts-editor). It has one published post and three drafts, one of them with a deliberate problem.
+
+```bash
+npx -y github:HuNtErJ1324/astro-drafts-editor demo   # anywhere
+npm run demo                                        # in a clone of the repo
+```
+
+Either one starts `astro dev` and opens the editor at `/edit/`. The editor writes to `drafts/`, and **publish** moves a draft into `src/content/blog/`.
+
+These are the files to copy into your own site:
+
+| File | What it does |
+|---|---|
+| `astro.config.mjs` | `draftsEditor()` before `mdx()`, a few insert-menu snippets, and the `unified()` Markdown processor that scroll sync needs |
+| `tsconfig.json` | The `@/` alias the editor writes component imports with |
+| `src/content.config.ts` | A `drafts` collection that only loads under `astro dev` |
+| `src/pages/blog/[...slug].astro` | The page that renders posts and, under `astro dev`, drafts |
+| `src/components/Callout.astro` | A component for the insert menu |
+
+A build (`npm run build` in the npx demo) leaves the drafts out: `dist/` gets only the published post.

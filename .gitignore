@@ -1,2 +1,10 @@
 node_modules/
 *.tgz
+# npm run demo runs the demo site from a scratch copy of demo/ in .demo/,
+# and the tests make .demo-test-* copies
+.demo/
+.demo-test-*/
+.astro/
+dist/
+# npx ... demo run from inside a clone
+astro-drafts-editor-demo/

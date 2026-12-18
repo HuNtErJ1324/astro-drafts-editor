@@ -224,7 +224,16 @@ The demo's [`src/styles/drafts-editor.css`](demo/src/styles/drafts-editor.css) s
 
 ## Security
 
-The editor reads and writes files in your project, so it only exists on the dev server and the integration does nothing in a build. Write requests need a custom header that another site's page can't send without a CORS preflight, which the server never answers. Uploads only accept images and only land in the `assets` folder. Anyone who can reach your dev server can edit your drafts, so be careful with `astro dev --host`, which opens it to your network.
+The editor reads and writes files in your project, so it only exists on the dev server and the integration does nothing in a build. Write requests need a custom header, which a page from another origin can only send after a CORS preflight. Vite answers preflights only from pages on `localhost` and `127.0.0.1`, so websites can't use the editor's API, but a page served by another dev server on your machine can read and write your drafts. To shut those out too, turn CORS off on the dev server as the demo does, unless something else you run needs it:
+
+```js
+// astro.config.mjs
+export default defineConfig({
+	vite: { server: { cors: false } }
+});
+```
+
+Uploads only accept images and only land in the `assets` folder. Anyone who can reach your dev server can edit your drafts, so be careful with `astro dev --host`, which opens it to your network.
 
 ## How it works
 

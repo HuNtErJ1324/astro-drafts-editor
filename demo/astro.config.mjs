@@ -40,6 +40,12 @@ export default defineConfig({
 		}),
 		mdx()
 	],
+	vite: {
+		// Vite answers CORS preflights from any page on localhost by default,
+		// so a page from another dev server on this machine could use the
+		// editor's API. Without CORS only the editor's own page can.
+		server: { cors: false }
+	},
 	markdown: {
 		// The remark/rehype processor rather than Astro 7's default (Sätteri),
 		// so the editor can map the preview back to source lines

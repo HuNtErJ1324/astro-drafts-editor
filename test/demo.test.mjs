@@ -32,7 +32,7 @@ function stop(child) {
 
 async function get(path, init) {
     const res = await fetch(new URL(path, editorUrl), init);
-    return { status: res.status, type: res.headers.get('content-type') ?? '', text: await res.text() };
+    return { status: res.status, type: res.headers.get('content-type') ?? '', headers: res.headers, text: await res.text() };
 }
 
 before(async () => {
@@ -154,6 +154,22 @@ describe("the demo's editor options", () => {
         } finally {
             rmSync(file);
         }
+    });
+
+    test("vite.server.cors: another localhost page's preflight gets no CORS headers", async () => {
+        const preflight = await get('api/drafts/welcome', {
+            method: 'OPTIONS',
+            headers: {
+                Origin: 'http://localhost:9999',
+                'Access-Control-Request-Method': 'PUT',
+                'Access-Control-Request-Headers': 'x-drafts-editor,content-type'
+            }
+        });
+        assert.equal(preflight.status, 403);
+        assert.equal(preflight.headers.get('access-control-allow-origin'), null);
+        const read = await get('api/drafts/welcome', { headers: { Origin: 'http://localhost:9999' } });
+        assert.equal(read.status, 200);
+        assert.equal(read.headers.get('access-control-allow-origin'), null);
     });
 
     test('template and publish: a new draft has a todo line, which publishing takes out', async () => {

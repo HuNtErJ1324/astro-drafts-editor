@@ -12,7 +12,7 @@ I built it for [my own site](https://justin-chae.org) and use it to write every 
 npx -y github:HuNtErJ1324/astro-drafts-editor demo
 ```
 
-This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts (one with a deliberate problem), installs it, and starts `astro dev` with the editor open at `/edit/`. It needs Node 22.12+ and git, which npm uses to fetch the package from GitHub. Ctrl+C stops it; run the same command again to pick up where you left off, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
+This makes `astro-drafts-editor-demo/`, a small made-up Astro blog with three drafts (one with a deliberate problem), installs it, and starts `astro dev` with the editor open at `/edit/`. It needs git, which npm uses to fetch the package from GitHub, and Node 22.23.4 or later, which current Astro releases ask for (on an older Node 22, npm warns `EBADENGINE`). The first run takes a couple of minutes while npm installs Astro. Ctrl+C stops it; run the same command again to pick up where you left off, which takes seconds, or add `--reset` to start over. `--port <n>` picks the port, and `--help` lists the rest.
 
 From a clone of this repo, `npm install && npm run demo` runs the same demo against your working tree.
 
@@ -22,7 +22,7 @@ From a clone of this repo, `npm install && npm run demo` runs the same demo agai
 - **Scroll sync both ways.** Double-click anything in the preview to jump to its source line.
 - **Autosave to disk.** No save button. If the file changes on disk while you have unsaved edits (another editor, `git pull`, an agent), it asks which version to keep instead of overwriting.
 - **Publish.** A button moves the draft into your published folder (`src/content/blog/` by default) with its date set to today, once it has no problems, and tells you what to commit. Deploying stays yours.
-- **Problems inline.** It flags broken YAML front matter, missing required keys, MDX syntax errors, and components used without an import. Render errors from Astro show over the preview with a button to jump to the line.
+- **Problems inline.** It flags broken YAML front matter, missing required keys, MDX syntax errors, and components used without an import. When Astro can't compile a draft, its error shows over the preview with a button to jump to the line. An error partway through rendering, like a component that throws, shows up in the preview as Astro's own error overlay or a page that stops short.
 - **Vim keys** (on by default, `:w` saves), or plain keys with the checkbox off.
 - **Writing helpers.** Bold/italic/code/link shortcuts, footnotes (`Ctrl+Shift+F` adds `[^n]` and its definition at the end), paste or drop an image to save it under `public/`, an insert menu for your own components and snippets, autocomplete for `<Component` names and `[^footnote]` labels, and the import line added for you.
 - Word count and reading time, source/split/preview layouts, and a draggable divider.
@@ -32,11 +32,11 @@ From a clone of this repo, `npm install && npm run demo` runs the same demo agai
 Requires Astro 7, `@astrojs/mdx` for `.mdx` drafts, and Node 22.12+. The [demo site](demo/) is a complete working setup to copy from.
 
 ```bash
-npm install -D github:HuNtErJ1324/astro-drafts-editor
+npm install -D github:HuNtErJ1324/astro-drafts-editor @astrojs/markdown-remark
 mkdir drafts
 ```
 
-npm fetches the package from GitHub with git, so git has to be installed. It also installs `@astrojs/markdown-remark`, which the editor needs and Astro 7 no longer installs by default.
+npm fetches the package from GitHub with git, so git has to be installed. `@astrojs/markdown-remark` is Astro's remark-based Markdown processor: the editor needs it, the config below imports it, and Astro 7 no longer installs it by default.
 
 ```js
 // astro.config.mjs
@@ -237,7 +237,7 @@ Uploads only accept images and only land in the `assets` folder. Anyone who can 
 
 ## How it works
 
-`integration.mjs` adds middleware to the dev server. `/edit/` serves `editor.html` with the client config, `/edit/preview/<slug>/` fetches your `preview` page and strips the Vite client and dev toolbar from it (so Astro's full-page reloads can't reset the preview; the editor reloads it itself), and `/edit/api/` lists, reads, saves, creates and publishes drafts and saves images. The integration taps Astro's reload and error messages to the browser and forwards them to the editor as server-sent events, and it watches the drafts folder for outside edits.
+`integration.mjs` adds middleware to the dev server. `/edit/` serves `editor.html` with the client config, and `/edit/api/` lists, reads, saves, creates and publishes drafts and saves images. `/edit/preview/<slug>/` fetches your `preview` page and strips the Vite client and dev toolbar from it, so that the editor, not Astro's full-page reloads, decides when the preview reloads. A stylesheet your layout imports still loads the Vite client under `astro dev` (for CSS hot updates), so with one the preview can also reload itself after a save, and show Astro's error overlay. The integration taps Astro's reload and error messages to the browser and forwards them to the editor as server-sent events, and it watches the drafts folder for outside edits.
 
 `client.js` is the editor, built on [CodeMirror 6](https://codemirror.net) and [codemirror-vim](https://github.com/replit/codemirror-vim). Vite bundles it on the fly. MDX problems come from `@mdx-js/mdx` with GFM and your own remark plugins, and front matter from Astro's own parser, so the editor reads files the way your build does.
 

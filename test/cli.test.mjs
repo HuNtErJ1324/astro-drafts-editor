@@ -1,5 +1,6 @@
 // The demo command's arguments, and the standalone project it scaffolds for
-// npx (without installing it; test/npx.test.mjs does the whole thing).
+// npx (without installing it; test/npx-demo.mjs, run by `npm run test:npx`,
+// does the whole thing).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';

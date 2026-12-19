@@ -28,7 +28,7 @@ Options:
   -h, --help     show this help
   -v, --version  show the version
 
-Add the editor to your own Astro site: https://github.com/HuNtErJ1324/astro-drafts-editor#install`;
+Add the editor to your own Astro site: https://github.com/HuNtErJ1324/astro-drafts-editor/blob/main/docs/install.md`;
 
 function fail(message, code = 1) {
     console.error(`astro-drafts-editor: ${message}`);

@@ -24,7 +24,7 @@ const dir = join(packageRoot, `.demo-test-${process.pid}`);
 // the reason says up front that it's a known bug and not a failure.
 const astroVersion = createRequire(join(packageRoot, 'package.json'))('astro/package.json').version;
 const newMdxBug = astroVersion.startsWith('7.5.') &&
-    `KNOWN UPSTREAM BUG (todo, not a failure): Astro ${astroVersion} renders a new MDX entry only after astro dev restarts; see the README's Troubleshooting`;
+    `KNOWN UPSTREAM BUG (todo, not a failure): Astro ${astroVersion} renders a new MDX entry only after astro dev restarts; see Troubleshooting in docs/install.md`;
 
 let server;
 let editorUrl;

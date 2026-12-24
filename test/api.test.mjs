@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -69,12 +70,8 @@ function request(method, url, { headers = {}, body, editorHeader = true } = {}) 
 const draftPath = (name) => join(root, 'drafts', name);
 const publishedPath = (name) => join(root, 'src', 'content', 'blog', name);
 
-before(async () => {
-    root = mkdtempSync(join(tmpdir(), 'drafts-editor-api-'));
-    for (const dir of ['drafts', 'public', 'src/content/blog', 'src/components']) mkdirSync(join(root, dir), { recursive: true });
-    writeFileSync(draftPath('post.md'), POST);
-    writeFileSync(join(root, 'src', 'components', 'Callout.astro'), '<aside><slot /></aside>\n');
-
+// The integration on a stand-in dev server over `root`, which `request` then goes to
+async function startEditor() {
     const integration = draftsEditor({ snippets: [{ group: 'Callouts', label: 'Note', imports: ['Callout'], template: '<Callout>${}</Callout>' }] });
     integration.hooks['astro:config:done']({
         config: {
@@ -96,6 +93,15 @@ before(async () => {
         },
         logger: quiet
     });
+}
+
+before(async () => {
+    root = mkdtempSync(join(tmpdir(), 'drafts-editor-api-'));
+    for (const dir of ['drafts', 'public', 'src/content/blog', 'src/components']) mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(draftPath('post.md'), POST);
+    writeFileSync(join(root, 'src', 'components', 'Callout.astro'), '<aside><slot /></aside>\n');
+
+    await startEditor();
     assert.equal(typeof handler, 'function');
 });
 
@@ -383,6 +389,21 @@ describe('preview and events', () => {
         assert.match(text, /&quot;status&quot;:404/);
     });
 
+    test('tells Astro once about a draft it has no page for', async (t) => {
+        t.mock.method(globalThis, 'fetch', async (url) => new Response('', { status: String(url).includes('/late/') ? 404 : 200 }));
+        const added = [];
+        const hear = (path) => added.push(path);
+        watcher.on('add', hear);
+        writeFileSync(draftPath('late.md'), POST);
+        await Promise.all(['late', 'late', 'post', 'missing'].map((slug) => request('GET', `/edit/preview/${slug}/`)));
+        await delay(1800);
+        await request('GET', '/edit/preview/late/');
+        await delay(1800);
+        watcher.off('add', hear);
+        rmSync(draftPath('late.md'));
+        assert.deepEqual(added, [draftPath('late.md')]);
+    });
+
     test('says "same" to a render only when nothing the reader could notice changed', async (t) => {
         let page;
         t.mock.method(globalThis, 'fetch', async () => new Response(page, { headers: { 'content-type': 'text/html' } }));
@@ -431,6 +452,37 @@ describe('preview and events', () => {
         for (let i = 0; i < 50 && !res.written.includes('event: reload'); i++) await delay(20);
         assert.match(res.written, /event: reload\ndata: \{\}\n\n/);
         assert.equal(ws.sent.length, 1, 'the message still reaches Astro');
+        req.emit('close');
+    });
+
+    test('finds a change that was never reported to it, and says so once', async (t) => {
+        // Another server, whose watcher of the drafts folder never hears a thing
+        const first = { handler, ws, httpServer, watcher };
+        t.mock.method(fs, 'watch', () => Object.assign(new EventEmitter(), { close() {} }));
+        syncBuiltinESMExports();
+        try {
+            await startEditor();
+        } finally {
+            t.mock.restoreAll();
+            syncBuiltinESMExports();
+        }
+        t.after(() => {
+            httpServer.emit('close');
+            ({ handler, ws, httpServer, watcher } = first);
+        });
+        const { res, req } = await request('GET', '/edit/api/events');
+        const heard = (hash) => res.written.split(`"hash":${JSON.stringify(hash)}`).length - 1;
+        const text = `${POST}Not reported.\n`;
+        writeFileSync(draftPath('post.md'), text);
+        writeFileSync(draftPath('short-lived.md'), POST);
+        // Opened and gone again before anyone looks
+        assert.equal((await request('GET', '/edit/api/drafts/short-lived')).status, 200);
+        rmSync(draftPath('short-lived.md'));
+        for (let i = 0; i < 200 && !heard(sha(text)); i++) await delay(20);
+        await delay(4500);
+        assert.equal(heard(sha(text)), 1);
+        assert.equal(heard(null), 1);
+        assert.match(res.written, /"slug":"short-lived","hash":null/);
         req.emit('close');
     });
 

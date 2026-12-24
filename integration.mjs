@@ -464,6 +464,37 @@ export default function draftsEditor(options = {}) {
                 let watcher = null;
                 let watched = null;
                 const fileTimers = new Map();
+                // Each file as it was when last reported (or at the start)
+                const reported = new Map();
+                const stampOf = (name) => {
+                    const stats = statSync(join(draftsDir, name), { throwIfNoEntry: false });
+                    return stats && `${stats.ino} ${stats.mtimeMs} ${stats.size}`;
+                };
+                const draftFiles = () => {
+                    try {
+                        return readdirSync(draftsDir).filter((name) => /\.mdx?$/.test(name));
+                    } catch {
+                        return []; // No folder at the moment
+                    }
+                };
+                const reportFile = (name) => {
+                    clearTimeout(fileTimers.get(name));
+                    fileTimers.set(name, setTimeout(() => {
+                        fileTimers.delete(name);
+                        const slug = name.replace(/\.mdx?$/, '');
+                        try {
+                            // Before the text, so that a write in between is reported too
+                            const stamp = stampOf(name);
+                            const file = draftFile(slug);
+                            const hash = file ? sha(readFileSync(file, 'utf8')) : null;
+                            if (stamp) reported.set(name, stamp);
+                            else reported.delete(name);
+                            broadcast('file', { slug, hash, file: file && draftsLabel + basename(file) });
+                        } catch {
+                            // Gone or locked just now: the next look reports it
+                        }
+                    }, 120));
+                };
                 const watchDrafts = () => {
                     const { ino, birthtimeMs } = statSync(draftsDir);
                     if (watched === `${ino} ${birthtimeMs}`) return;
@@ -471,14 +502,7 @@ export default function draftsEditor(options = {}) {
                     watcher?.close();
                     try {
                         watcher = watch(realpathSync(draftsDir), (_event, name) => {
-                            if (!name || !/\.mdx?$/.test(name)) return;
-                            clearTimeout(fileTimers.get(name));
-                            fileTimers.set(name, setTimeout(() => {
-                                const slug = name.replace(/\.mdx?$/, '');
-                                const file = draftFile(slug);
-                                const hash = file ? sha(readFileSync(file, 'utf8')) : null;
-                                broadcast('file', { slug, hash, file: file && draftsLabel + basename(file) });
-                            }, 120));
+                            if (name && /\.mdx?$/.test(name)) reportFile(name);
                         });
                         // Windows reports the folder's deletion as an error
                         watcher.on('error', () => { watched = null; });
@@ -486,6 +510,17 @@ export default function draftsEditor(options = {}) {
                         logger.warn(`Not watching ${draftsLabel} for outside edits: ${err.message}`);
                     }
                 };
+                // Not every change is reported: network drives don't, and macOS
+                // drops what happens while another watch is being set up. So
+                // look, too, while an editor is open.
+                draftFiles().forEach((name) => reported.set(name, stampOf(name)));
+                const look = setInterval(() => {
+                    if (!clients.size) return;
+                    for (const name of new Set([...draftFiles(), ...reported.keys()])) {
+                        if (stampOf(name) !== reported.get(name) && !fileTimers.has(name)) reportFile(name);
+                    }
+                }, 2000);
+                look.unref();
                 if (existsSync(draftsDir)) watchDrafts();
 
                 // ---- Preview -------------------------------------------------
@@ -512,6 +547,19 @@ export default function draftsEditor(options = {}) {
                     if (!/\.mdx?$/.test(path) && !inside(astroDir, path)) changes++;
                 });
 
+                // Astro's own watching misses new files in the same way. A draft
+                // that still has no page after a while is reported to it, once.
+                const told = new Map();
+                const tellAstro = (file, page, req) => {
+                    const stamp = stampOf(basename(file));
+                    if (told.get(file) === stamp) return;
+                    told.set(file, stamp);
+                    setTimeout(async () => {
+                        const answer = await fetch(new URL(page, origin(req)), { headers: { accept: 'text/html' } }).catch(() => null);
+                        if (answer?.status === 404 && existsSync(file)) server.watcher?.emit('add', file);
+                    }, 1500).unref();
+                };
+
                 const servePreview = async (req, res, slug, shown) => {
                     const started = Date.now();
                     const seen = changes;
@@ -526,6 +574,7 @@ export default function draftsEditor(options = {}) {
                         return;
                     }
                     const html = await upstream.text();
+                    if (upstream.status === 404 && file) tellAstro(file, page, req);
                     if (!upstream.ok) {
                         const recent = upstream.status >= 500 ? await errorSince(started, 1000) : null;
                         const title = /<title>([^<]*)<\/title>/.exec(html)?.[1];
@@ -740,6 +789,8 @@ export default function draftsEditor(options = {}) {
                         }
                         const ext = extname(file);
                         if (method === 'GET') {
+                            // New since the last look: its going counts from here
+                            if (!reported.has(basename(file))) reported.set(basename(file), stampOf(basename(file)));
                             const content = readFileSync(file, 'utf8');
                             sendJson(res, 200, { slug, file: draftsLabel + basename(file), ext, content, hash: sha(content), problems: checkDraft(content, ext, settings.required) });
                             return;
@@ -840,6 +891,7 @@ export default function draftsEditor(options = {}) {
                 // Astro restarts the server when its config changes
                 server.httpServer?.once('close', () => {
                     clearInterval(ping);
+                    clearInterval(look);
                     watcher?.close();
                     clients.forEach((res) => res.end());
                 });

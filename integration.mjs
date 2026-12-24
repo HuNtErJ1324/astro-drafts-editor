@@ -9,8 +9,10 @@
 //   GET  /edit/preview/<slug>/       the `preview` page (/blog/<slug>/) as
 //                                    Astro renders it, minus the Vite client
 //                                    and dev toolbar, so the editor decides
-//                                    when the preview reloads (it
-//                                    double-buffers two iframes).
+//                                    when the preview reloads (it loads
+//                                    each render behind the one in view).
+//   GET  /edit/preview.js            the script each of those pages starts
+//                                    with (holdReloads below)
 //   GET  /edit/api/events            server-sent events: `reload` whenever
 //                                    Astro reloads pages, `file` when a draft
 //                                    changes on disk.
@@ -18,7 +20,14 @@
 //   POST /edit/api/drafts            create a draft from `template`
 //   GET  /edit/api/drafts/<slug>     one draft's source and hash
 //   PUT  /edit/api/drafts/<slug>     save; 409 if the file changed on disk
-//                                    since the editor last saw it
+//                                    since the editor last saw it. With
+//                                    `create`, put back a file that is gone;
+//                                    409 if a draft or post took the slug
+//   POST /edit/api/drafts/<slug>/find
+//                                    the file that has this text, now that
+//                                    the draft's own is gone: a draft or post
+//                                    under another name, or the post it was
+//                                    published as
 //   POST /edit/api/drafts/<slug>/publish
 //                                    move it into the first `published`
 //                                    folder (the publish button); 422 while
@@ -66,16 +75,17 @@ const sendText = (res, text, type) => {
 const readBody = (req, limit) => new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    // Over the limit, the rest is read and dropped: closing the connection
+    // instead would leave the browser without the answer
     req.on('data', (chunk) => {
         size += chunk.length;
-        if (size > limit) {
-            reject(Object.assign(new Error('Request body too large.'), { status: 413 }));
-            req.destroy();
-            return;
-        }
-        chunks.push(chunk);
+        if (size > limit) chunks.length = 0;
+        else chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('end', () => {
+        if (size > limit) reject(Object.assign(new Error('Request body too large.'), { status: 413 }));
+        else resolve(Buffer.concat(chunks));
+    });
     req.on('error', reject);
 });
 
@@ -85,6 +95,38 @@ const escapeAttr = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
 const htmlToText = (html) => html && html
     .replace(/<[^>]+>/g, '')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+// Two renders of one draft can differ only in component ids that carry a counter
+// (chart-12-title, then chart-31-title). This numbers those ids by the order
+// they appear in, so such renders compare equal. Only where an id is given or
+// pointed at: anywhere else (a file name, an embed's address) the same word can
+// be what changed.
+const ID_USE = /(\s(?:id|for|headers|aria-(?:labelledby|describedby|details|controls|owns))="|\s(?:xlink:)?href="#|\burl\((?:&quot;|&#39;|['"])?#)([\w\s-]+)/g;
+function maskIds(html) {
+    const ids = new Map();
+    for (const [, id] of html.matchAll(/\sid="([\w-]*\d[\w-]*)"/g)) {
+        if (!ids.has(id)) ids.set(id, `${id.replace(/\d+/g, '#')}#${ids.size}`);
+    }
+    if (ids.size === 0) return html;
+    return html.replace(/<[^>]+>/g, (tag) => tag.replace(ID_USE, (_use, before, words) => before + words.replace(/[\w-]+/g, (word) => ids.get(word) ?? word)));
+}
+
+// Runs first in every preview page, sent to the browser as source text. A
+// stylesheet can bring Vite's client into the preview, which would reload the
+// page in view on every save, while the editor is rendering the next one
+// behind it. So those messages stop here; CSS updates and errors go through.
+function holdReloads() {
+    window.WebSocket = class extends window.WebSocket {
+        constructor(url, protocols) {
+            super(url, protocols);
+            if (![protocols].flat().includes('vite-hmr')) return;
+            // Added before Vite's own listener, so it can stop the event
+            this.addEventListener('message', (event) => {
+                if (JSON.parse(event.data).type === 'full-reload') event.stopImmediatePropagation();
+            });
+        }
+    };
+}
 
 // Writes need a header a cross-site page can't send without a CORS preflight,
 // which this server never answers.
@@ -173,6 +215,16 @@ function checkDraft(source, ext, required) {
         }
     }
     return problems;
+}
+
+// Whether a post is this draft, published: the same text, and front matter that
+// differs only as publishing makes it (new dates and flags, lines taken out)
+function isPublished(draft, post) {
+    const [from, to] = [draft, post].map((source) => parseFrontmatter(source.replace(/\r\n/g, '\n')));
+    const mayChange = (value) => value instanceof Date || typeof value === 'boolean' || /^\d{4}-\d\d-\d\d/.test(value);
+    return from.content.trim() === to.content.trim() && Object.entries(from.frontmatter).every(([key, value]) => (
+        !(key in to.frontmatter) || mayChange(value) || JSON.stringify(value) === JSON.stringify(to.frontmatter[key])
+    ));
 }
 
 const defaultTemplate = ({ title, date }) => `---
@@ -298,9 +350,12 @@ export default function draftsEditor(options = {}) {
                     : `/@fs/${posix(here).replace(/^\//, '')}/client.js`;
                 const clientConfig = {
                     base,
+                    // Tells apart the sites a browser has seen at this address
+                    site: sha(draftsDir).slice(0, 12),
                     preview: settings.preview,
                     componentImport: settings.componentImport,
                     uploads: Boolean(settings.assets),
+                    maxImageBytes: MAX_IMAGE_BYTES,
                     publish: publishedDir ? `${posix(relative(root, publishedDir))}/` : false,
                     snippets: settings.snippets
                 };
@@ -315,6 +370,36 @@ export default function draftsEditor(options = {}) {
                 const draftFile = (slug) => ['.mdx', '.md']
                     .map((ext) => join(draftsDir, slug + ext))
                     .find((file) => existsSync(file));
+
+                // Why a new file can't have this slug: a draft or a post has it
+                const slugTaken = (slug) => {
+                    for (const dir of [draftsDir, ...publishedDirs]) {
+                        for (const ext of ['.md', '.mdx']) {
+                            if (existsSync(join(dir, slug + ext))) return `${slug}${ext} already exists in ${posix(relative(root, dir))}/.`;
+                        }
+                    }
+                    return null;
+                };
+
+                // Where the text of a draft is once its own file is gone. With
+                // `published`, its post counts though front matter differs.
+                const findText = (slug, text, published) => {
+                    const size = Buffer.byteLength(text);
+                    for (const dir of [draftsDir, ...publishedDirs]) {
+                        const files = existsSync(dir) ? readdirSync(dir, { recursive: true }).filter((name) => /\.mdx?$/.test(name)) : [];
+                        for (const file of files.map((name) => join(dir, name))) {
+                            const post = published && dir !== draftsDir && basename(file, extname(file)) === slug;
+                            try {
+                                if (!post && statSync(file).size !== size) continue;
+                                const source = readFileSync(file, 'utf8');
+                                if (source === text || (post && isPublished(text, source))) return posix(relative(root, file));
+                            } catch {
+                                // Not a file, gone by now, or front matter that doesn't parse
+                            }
+                        }
+                    }
+                    return null;
+                };
 
                 // ---- Server-sent events ------------------------------------
                 const clients = new Set();
@@ -373,37 +458,65 @@ export default function draftsEditor(options = {}) {
 
                 // Drafts edited elsewhere (another editor, git pull, an agent)
                 // reach open editors as `file` events with the new content hash.
+                // A folder that was deleted and made again (git does that when a
+                // branch has no drafts) needs a new watcher, so every API request
+                // checks that it is still the same one.
                 let watcher = null;
-                if (existsSync(draftsDir)) {
-                    const fileTimers = new Map();
+                let watched = null;
+                const fileTimers = new Map();
+                const watchDrafts = () => {
+                    const { ino, birthtimeMs } = statSync(draftsDir);
+                    if (watched === `${ino} ${birthtimeMs}`) return;
+                    watched = `${ino} ${birthtimeMs}`;
+                    watcher?.close();
                     try {
                         watcher = watch(realpathSync(draftsDir), (_event, name) => {
                             if (!name || !/\.mdx?$/.test(name)) return;
                             clearTimeout(fileTimers.get(name));
                             fileTimers.set(name, setTimeout(() => {
-                                const file = join(draftsDir, name);
                                 const slug = name.replace(/\.mdx?$/, '');
-                                const hash = existsSync(file) ? sha(readFileSync(file, 'utf8')) : null;
-                                broadcast('file', { slug, hash });
+                                const file = draftFile(slug);
+                                const hash = file ? sha(readFileSync(file, 'utf8')) : null;
+                                broadcast('file', { slug, hash, file: file && draftsLabel + basename(file) });
                             }, 120));
                         });
+                        // Windows reports the folder's deletion as an error
+                        watcher.on('error', () => { watched = null; });
                     } catch (err) {
                         logger.warn(`Not watching ${draftsLabel} for outside edits: ${err.message}`);
                     }
-                }
+                };
+                if (existsSync(draftsDir)) watchDrafts();
 
                 // ---- Preview -------------------------------------------------
                 const origin = (req) => server.resolvedUrls?.local?.[0] ?? `http://${req.headers.host}/`;
 
-                const sendErrorDocument = (res, error) => {
-                    res.statusCode = 200;
-                    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-                    res.setHeader('Cache-Control', 'no-store');
-                    res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="drafts-editor-error" content="${escapeAttr(JSON.stringify(error))}"></head><body></body></html>`);
+                // Instead of a page, a document that only tells the editor something
+                const sendMarker = (res, name, content) => {
+                    sendText(res, `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="${name}" content="${escapeAttr(content)}"></head><body></body></html>`, 'text/html; charset=utf-8');
                 };
+                const sendErrorDocument = (res, error) => sendMarker(res, 'drafts-editor-error', JSON.stringify(error));
 
-                const servePreview = async (req, res, slug) => {
+                // A render's id, for the editor to say which one it is showing.
+                // Astro reloads more than once per save, and a page that comes
+                // out the same is not worth swapping in. The id covers the
+                // draft's text too, so an edit is always a new render. A changed
+                // file can matter without showing in the HTML (a component's
+                // script), so it also counts the changes seen, except to content
+                // and to Astro's own .astro/, which show in the HTML if they
+                // matter.
+                const serverStart = Date.now();
+                const astroDir = join(root, '.astro');
+                let changes = 0;
+                server.watcher?.on('all', (_event, path) => {
+                    if (!/\.mdx?$/.test(path) && !inside(astroDir, path)) changes++;
+                });
+
+                const servePreview = async (req, res, slug, shown) => {
                     const started = Date.now();
+                    const seen = changes;
+                    const file = draftFile(slug);
+                    const source = file ? readFileSync(file, 'utf8') : '';
                     const page = fill(settings.preview, { slug });
                     let upstream;
                     try {
@@ -417,19 +530,26 @@ export default function draftsEditor(options = {}) {
                         const recent = upstream.status >= 500 ? await errorSince(started, 1000) : null;
                         const title = /<title>([^<]*)<\/title>/.exec(html)?.[1];
                         sendErrorDocument(res, recent ?? {
+                            status: upstream.status,
                             message: upstream.status === 404
                                 ? `${page} doesn't exist yet. Astro may still be loading the new file.`
                                 : `${title ?? 'Render error'} (HTTP ${upstream.status}). The dev server terminal has the details.`
                         });
                         return;
                     }
-                    res.statusCode = 200;
-                    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-                    res.setHeader('Cache-Control', 'no-store');
-                    res.end(html
+                    const text = html
                         .replace(/<script type="module" src="\/@vite\/client"><\/script>/g, '')
                         .replace(/<script type="module" src="[^"]*\/dev-toolbar\/entrypoint\.js[^"]*"><\/script>/g, '')
-                        .replace(/<script>window\.__astro_dev_toolbar__[\s\S]*?<\/script>/g, ''));
+                        .replace(/<script>window\.__astro_dev_toolbar__[\s\S]*?<\/script>/g, '');
+                    const id = sha(`${serverStart} ${seen} ${source} ${maskIds(text)}`);
+                    if (id === shown) {
+                        sendMarker(res, 'drafts-editor-same', id);
+                        return;
+                    }
+                    // First in <head>, ahead of any CSP <meta>, which only
+                    // applies to what follows it
+                    const head = `<meta name="drafts-editor-render" content="${id}"><script src="${base}preview.js"></script>`;
+                    sendText(res, text.replace(/<head(?:\s[^>]*)?>/i, (tag) => tag + head), 'text/html; charset=utf-8');
                 };
 
                 // ---- API ---------------------------------------------------------
@@ -452,16 +572,9 @@ export default function draftsEditor(options = {}) {
                     .sort((a, b) => b.mtime - a.mtime);
 
                 const api = async (req, res, path) => {
-                    if (!existsSync(draftsDir)) {
-                        sendJson(res, 503, { error: `${draftsLabel} doesn't exist. Create it, or point the drafts option at your drafts folder.` });
-                        return;
-                    }
                     const method = req.method ?? 'GET';
-                    if (method !== 'GET' && !trusted(req)) {
-                        sendJson(res, 403, { error: 'Missing editor header.' });
-                        return;
-                    }
-
+                    // Also without a drafts folder: a browser doesn't try again
+                    // after an error here, and the folder can come back
                     if (path === 'events' && method === 'GET') {
                         res.writeHead(200, {
                             'Content-Type': 'text/event-stream',
@@ -471,6 +584,16 @@ export default function draftsEditor(options = {}) {
                         res.write(': connected\n\n');
                         clients.add(res);
                         req.on('close', () => clients.delete(res));
+                        return;
+                    }
+
+                    if (!existsSync(draftsDir)) {
+                        sendJson(res, 503, { error: `${draftsLabel} doesn't exist. Create it, or point the drafts option at your drafts folder.` });
+                        return;
+                    }
+                    watchDrafts();
+                    if (method !== 'GET' && !trusted(req)) {
+                        sendJson(res, 403, { error: 'Missing editor header.' });
                         return;
                     }
 
@@ -493,13 +616,10 @@ export default function draftsEditor(options = {}) {
                             sendJson(res, 400, { error: 'Use a kebab-case slug, like my-post-title.' });
                             return;
                         }
-                        for (const dir of [draftsDir, ...publishedDirs]) {
-                            for (const ext of ['.md', '.mdx']) {
-                                if (existsSync(join(dir, slug + ext))) {
-                                    sendJson(res, 409, { error: `${slug}${ext} already exists in ${posix(relative(root, dir))}/.` });
-                                    return;
-                                }
-                            }
+                        const taken = slugTaken(slug);
+                        if (taken) {
+                            sendJson(res, 409, { error: taken });
+                            return;
                         }
                         const ext = format === 'md' ? '.md' : '.mdx';
                         // Local calendar date (en-CA formats as YYYY-MM-DD), not UTC
@@ -579,10 +699,41 @@ export default function draftsEditor(options = {}) {
                         return;
                     }
 
+                    const findMatch = /^drafts\/([^/]+)\/find$/.exec(path);
+                    if (findMatch && method === 'POST') {
+                        const { content, published } = JSON.parse((await readBody(req, 8e6)).toString('utf8'));
+                        if (typeof content !== 'string') {
+                            sendJson(res, 400, { error: 'content must be a string.' });
+                            return;
+                        }
+                        sendJson(res, 200, { file: findText(findMatch[1], content, published === true) });
+                        return;
+                    }
+
                     const draftMatch = /^drafts\/([^/]+)$/.exec(path);
                     if (draftMatch) {
                         const slug = draftMatch[1];
+                        // The body first, so nothing below spans an await: the
+                        // file can't come or go between a check and a write
+                        const body = method === 'PUT' ? JSON.parse((await readBody(req, 8e6)).toString('utf8')) : null;
                         const file = SLUG.test(slug) ? draftFile(slug) : null;
+                        if (!file && body?.create === true && SLUG.test(slug)) {
+                            // The open draft's file is gone, and the editor has its text
+                            const { content, ext } = body;
+                            if (typeof content !== 'string' || !['.md', '.mdx'].includes(ext)) {
+                                sendJson(res, 400, { error: 'create needs content and an ext, .md or .mdx.' });
+                                return;
+                            }
+                            const taken = slugTaken(slug);
+                            if (taken) {
+                                sendJson(res, 409, { error: taken });
+                                return;
+                            }
+                            // wx: never write over a file, even one that just appeared
+                            writeFileSync(join(draftsDir, slug + ext), content, { flag: 'wx' });
+                            sendJson(res, 200, { hash: sha(content), problems: checkDraft(content, ext, settings.required) });
+                            return;
+                        }
                         if (!file) {
                             sendJson(res, 404, { error: `No draft named ${slug}.` });
                             return;
@@ -594,7 +745,7 @@ export default function draftsEditor(options = {}) {
                             return;
                         }
                         if (method === 'PUT') {
-                            const { content, baseHash } = JSON.parse((await readBody(req, 8e6)).toString('utf8'));
+                            const { content, baseHash } = body;
                             if (typeof content !== 'string') {
                                 sendJson(res, 400, { error: 'content must be a string.' });
                                 return;
@@ -652,7 +803,7 @@ export default function draftsEditor(options = {}) {
                 };
 
                 server.middlewares.use(async (req, res, next) => {
-                    const { pathname } = new URL(req.url ?? '/', 'http://localhost');
+                    const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost');
                     if (pathname !== base.slice(0, -1) && !pathname.startsWith(base)) {
                         next();
                         return;
@@ -666,13 +817,15 @@ export default function draftsEditor(options = {}) {
                             sendText(res, readFileSync(join(here, 'editor.css')), 'text/css; charset=utf-8');
                         } else if (theme && stylesheets[theme[1]]) {
                             sendText(res, readFileSync(stylesheets[theme[1]]), 'text/css; charset=utf-8');
+                        } else if (rest === 'preview.js') {
+                            sendText(res, `(${holdReloads})();`, 'text/javascript; charset=utf-8');
                         } else if (rest.startsWith('preview/')) {
                             const slug = rest.slice('preview/'.length).replace(/\/$/, '');
                             if (!SLUG.test(slug)) {
                                 sendJson(res, 400, { error: 'Bad slug.' });
                                 return;
                             }
-                            await servePreview(req, res, slug);
+                            await servePreview(req, res, slug, searchParams.get('shown'));
                         } else if (req.method === 'GET' && (rest === '' || SLUG.test(rest.replace(/\/$/, '')))) {
                             sendText(res, editorPage(), 'text/html; charset=utf-8');
                         } else {

@@ -60,7 +60,6 @@
 		<section class="pane pane-preview" aria-label="Preview">
 			<div class="frames">
 				<iframe class="frame is-front" title="Preview"></iframe>
-				<iframe class="frame" title="Preview, loading" tabindex="-1" aria-hidden="true"></iframe>
 			</div>
 			<div id="preview-error" class="preview-error" hidden>
 				<div class="preview-error-head">
@@ -78,6 +77,7 @@
 		<span id="word-count"></span>
 		<button type="button" id="problem-count" class="linkish" hidden></button>
 		<span id="file-path" class="file-path"></span>
+		<span id="flash" class="flash" aria-live="polite"></span>
 		<span class="hint">double-click the preview to jump to its source</span>
 	</footer>
 

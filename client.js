@@ -2,9 +2,9 @@
 // the page that integration.mjs serves at /edit/ (the `base` option).
 //
 // The source pane is CodeMirror; every edit autosaves to drafts/<slug>.mdx.
-// The preview pane holds two iframes of /edit/preview/<slug>/: when Astro
-// re-renders, the hidden one loads the new version, scrolls to the reader's
-// place, and swaps in, so the preview never flashes or jumps.
+// The preview pane shows /edit/preview/<slug>/ in an iframe: when Astro
+// re-renders, a hidden second one loads the new version, scrolls to the
+// reader's place, and takes over, so the preview never flashes or jumps.
 import { autocompletion, completionKeymap, snippet } from '@codemirror/autocomplete';
 import { defaultKeymap, history as undoHistory, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -51,6 +51,7 @@ const els = {
     insertButton: $('#insert-button'),
     insertMenu: $('#insert-menu'),
     saveStatus: $('#save-status'),
+    flash: $('#flash'),
     sync: $('#sync-scroll'),
     vim: $('#vim-mode'),
     openPost: $('#open-post'),
@@ -108,6 +109,15 @@ const store = {
             else localStorage.setItem(`drafts-editor:${key}`, JSON.stringify(value));
         } catch {
             // Storage blocked: nothing to remember
+        }
+    },
+    // What follows `prefix` in the keys that start with it
+    keys(prefix) {
+        const start = `drafts-editor:${prefix}`;
+        try {
+            return Object.keys(localStorage).filter((key) => key.startsWith(start)).map((key) => key.slice(start.length));
+        } catch {
+            return [];
         }
     }
 };
@@ -295,12 +305,19 @@ const draft = {
     slug: null,
     ext: '.mdx',
     file: '',
+    crlf: false,
     savedText: '',
     savedHash: '',
+    sending: null,
     conflict: null,
+    gone: false,
+    elsewhere: null,
+    putBack: false,
+    backup: null,
     problems: [],
     again: false,
-    pendingDiskCheck: false
+    pendingDiskCheck: false,
+    newUntil: 0
 };
 let drafts = [];
 let components = [];
@@ -313,15 +330,25 @@ function setStatus(state, text) {
     els.saveStatus.textContent = text;
 }
 
+// A short note in the bottom line, apart from the save status, which the next
+// autosave would write over
 let flashTimer = 0;
 function flash(text, ms = 3500) {
-    const previous = { state: els.saveStatus.dataset.state, text: els.saveStatus.textContent };
-    setStatus('info', text);
+    els.flash.textContent = text;
     clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => {
-        if (els.saveStatus.dataset.state === 'info') setStatus(previous.state, previous.text);
-    }, ms);
+    flashTimer = setTimeout(() => { els.flash.textContent = ''; }, ms);
 }
+
+// While a save has no answer the file may hold what it sent, and while a question
+// is open it holds the other version, whatever savedText says
+const unsaved = () => {
+    const text = view.state.doc.toString();
+    return draft.conflict ? text !== draft.conflict.text : text !== draft.savedText || draft.sending !== null;
+};
+// Whether the editor's text is nowhere on the disk. Once a draft's file is gone
+// that goes for all of it, unless checkElsewhere found it under another name.
+const onlyHere = () => (draft.gone ? view.state.doc.toString() !== draft.elsewhere : unsaved());
+const forFile = (text) => (draft.crlf ? text.replace(/\n/g, '\r\n') : text);
 
 function scheduleSave() {
     if (!draft.slug || draft.conflict) return;
@@ -355,32 +382,62 @@ async function writeDraft() {
     if (!draft.slug || draft.conflict) return;
     const slug = draft.slug;
     const text = view.state.doc.toString();
-    if (text === draft.savedText) {
+    const create = draft.putBack;
+    draft.putBack = false;
+    if (draft.gone && !create) {
+        keepBackup();
+        setStatus('error', 'not on disk');
+        return;
+    }
+    if (!unsaved() && !create) {
+        dropCopies(text);
         setStatus('saved', 'saved');
         return;
     }
     setStatus('saving', 'saving…');
+    draft.sending = text;
     try {
         const { status, data } = await api(`drafts/${slug}`, {
             method: 'PUT',
-            body: { content: text, baseHash: draft.savedHash }
+            body: create
+                ? { content: forFile(text), baseHash: draft.savedHash, create, ext: draft.ext }
+                : { content: text, baseHash: draft.savedHash }
         });
         if (slug !== draft.slug) return;
-        if (status === 409) {
+        // Without an answer it stays: the save may have landed all the same
+        draft.sending = null;
+        if (status === 409 && data.hash) {
             enterConflict(normalize(data.content), data.hash);
+            return;
+        }
+        if (create && status !== 200) {
+            enterGone(`Couldn't put ${draft.file} back: ${data.error ?? `HTTP ${status}.`}`);
+            return;
+        }
+        // Only the editor's own 404 says why; a dev server still starting up
+        // answers with a page
+        if (status === 404 && data.error) {
+            enterGone();
             return;
         }
         if (status !== 200) throw new Error(data.error ?? `HTTP ${status}`);
         draft.savedText = text;
         draft.savedHash = data.hash;
+        if (create) {
+            draft.gone = false;
+            hideBanner();
+        }
         clearTimeout(retryTimer);
-        store.set(`backup:${slug}`, undefined);
+        // Text typed since is still only here, and in the copy a closing tab made
+        if (view.state.doc.toString() === text) dropBackup();
+        else dropCopies(text);
         showProblems(data.problems ?? []);
         if (view.state.doc.toString() === text) setStatus('saved', 'saved');
     } catch (err) {
         console.error('[drafts editor] save failed', err);
+        if (slug !== draft.slug) return;
         setStatus('error', 'not saved, retrying');
-        store.set(`backup:${slug}`, { text, baseHash: draft.savedHash, time: Date.now() });
+        keepBackup();
         clearTimeout(retryTimer);
         retryTimer = setTimeout(save, 3000);
     }
@@ -412,6 +469,7 @@ function replaceDoc(text, { remote = true } = {}) {
 
 function enterConflict(diskText, diskHash) {
     draft.conflict = { text: diskText, hash: diskHash };
+    draft.gone = false;
     clearTimeout(saveTimer);
     setStatus('conflict', 'changed on disk');
     showBanner(`${draft.file} changed on disk while you had unsaved edits here.`, 'warn', [
@@ -420,8 +478,8 @@ function enterConflict(diskText, diskHash) {
             run: () => {
                 draft.conflict = null;
                 replaceDoc(diskText);
-                draft.savedText = diskText;
-                draft.savedHash = diskHash;
+                Object.assign(draft, { savedText: diskText, savedHash: diskHash, sending: null });
+                dropBackup();
                 hideBanner();
                 setStatus('saved', 'saved');
             }
@@ -430,12 +488,139 @@ function enterConflict(diskText, diskHash) {
             label: 'keep mine (overwrite the file)',
             run: () => {
                 draft.conflict = null;
-                draft.savedHash = diskHash;
+                Object.assign(draft, { savedText: diskText, savedHash: diskHash });
                 hideBanner();
                 save();
             }
         }
     ]);
+}
+
+// This browser's copies of text that isn't on the disk. A browser keeps one
+// storage for all the sites it has seen at an address, so a copy's key says
+// which site it is from. Older versions left that out (`backup:<slug>`): those
+// copies count too, except the ones that name another site.
+const backupKey = (slug) => (config.site ? `backup:${config.site}:${slug}` : `backup:${slug}`);
+const backupsOf = (slug) => [backupKey(slug), `backup:${slug}`]
+    .map((key) => ({ ...store.get(key, null), key }))
+    .filter((copy) => typeof copy.text === 'string' && (copy.site ?? config.site) === config.site);
+
+// Unsaved text that can't reach the disk for now is kept in this browser, and
+// this tells whether it is there. A copy that isn't this tab's (another tab's,
+// or one that offerBackup is still asking about) is never written over.
+function keepBackup() {
+    if (!draft.slug || !onlyHere()) return true;
+    const key = backupKey(draft.slug);
+    const text = view.state.doc.toString();
+    const kept = store.get(key, null);
+    if (kept && kept.text !== text && kept.text !== draft.backup) return false;
+    // The file the edits were made to, for offerBackup to see what they were: as
+    // it was read or last saved. Of a file that is gone, all of the text matters.
+    // A save with no answer yet may have reached the disk or not, so what it sent
+    // only tells this editor's own change of the file from somebody else's.
+    const base = draft.gone ? null : draft.savedText;
+    const sent = draft.sending ?? null;
+    if (kept?.text !== text || kept.base !== base || kept.sent !== sent || kept.baseHash !== draft.savedHash) {
+        const time = kept?.text === text ? kept.time : Date.now();
+        store.set(key, { text, base, sent, baseHash: draft.savedHash, time, ext: draft.ext, file: draft.file, crlf: draft.crlf, site: config.site });
+        if (store.get(key, null)?.text !== text) return false;
+    }
+    // It takes the place of the copy an older version kept
+    for (const copy of backupsOf(draft.slug)) {
+        if (copy.key !== key && [text, draft.backup].includes(copy.text)) store.set(copy.key, undefined);
+    }
+    draft.backup = text;
+    return true;
+}
+
+// Removes the open draft's copies that hold one of these texts
+function dropCopies(...texts) {
+    for (const { key, text } of backupsOf(draft.slug)) {
+        if (texts.includes(text)) store.set(key, undefined);
+    }
+}
+const dropBackup = () => dropCopies(draft.backup, draft.savedText);
+
+// Whether the text of a draft whose file is gone is on the disk after all: in a
+// file with another name, or in the post it was published as. If so there is
+// nothing to keep, and if not (or without an answer) this browser keeps it.
+// Publishing can change front matter, but what was typed since the last save
+// can't have been published: then only exactly this text will do.
+async function checkElsewhere() {
+    const { slug } = draft;
+    const text = view.state.doc.toString();
+    const { data } = await api(`drafts/${slug}/find`, { method: 'POST', body: { content: forFile(text), published: !unsaved() } })
+        .catch(() => ({ data: {} }));
+    if (slug !== draft.slug || !draft.gone) return;
+    draft.elsewhere = data.file ? text : null;
+    if (data.file) dropCopies(text);
+    keepBackup();
+}
+
+// The open draft's file is gone: a branch switch or a stash took it, or it was
+// deleted, renamed or published elsewhere. Saving waits until the file is back
+// or a button here says what to do with the text.
+function enterGone(message = `${draft.file} was deleted or renamed on disk.`) {
+    draft.gone = true;
+    draft.elsewhere = null;
+    draft.conflict = null;
+    clearTimeout(retryTimer);
+    // Text that was in the file may only have moved with it
+    if (unsaved()) keepBackup();
+    checkElsewhere();
+    setStatus('error', 'not on disk');
+    hidePreviewError();
+    showBanner(message, 'warn', [
+        {
+            label: 'put it back',
+            run: () => {
+                draft.putBack = true;
+                save();
+            }
+        },
+        { label: 'save as a new draft', run: saveAsNew },
+        {
+            label: 'discard it',
+            run: async () => {
+                const { slug } = draft;
+                await checkElsewhere();
+                if (slug !== draft.slug || !draft.gone) return;
+                if (onlyHere() && !window.confirm(`Discard your text for ${draft.file}? It isn't saved anywhere else.`)) return;
+                dropBackup();
+                hideBanner();
+                leaveForNext();
+            }
+        }
+    ]);
+}
+
+// For a draft whose name is taken by now, by a post for example
+async function saveAsNew() {
+    const { slug, ext } = draft;
+    const text = view.state.doc.toString();
+    hideBanner();
+    let name;
+    let answer;
+    try {
+        for (let n = 2; !answer || answer.status === 409; n++) {
+            name = `${slug}-${n}`;
+            answer = await api(`drafts/${name}`, { method: 'PUT', body: { content: forFile(text), create: true, ext } });
+        }
+    } catch {
+        answer = { data: { error: 'no answer from the dev server.' } };
+    }
+    if (slug !== draft.slug) return;
+    if (answer.status !== 200) {
+        enterGone(`Couldn't save ${name}${ext}: ${answer.data.error ?? `HTTP ${answer.status}.`}`);
+        return;
+    }
+    // On disk now, under its new name
+    draft.savedText = text;
+    draft.elsewhere = text;
+    dropBackup();
+    store.set(`pos:${name}`, store.get(`pos:${slug}`));
+    await loadDraftList();
+    openDraft(name, { isNew: true });
 }
 
 // A draft changed on disk: take it if there are no local edits, else ask.
@@ -448,7 +633,7 @@ async function checkDisk() {
     }
     const before = draft.savedHash;
     const { status, data } = await api(`drafts/${slug}`);
-    if (status !== 200 || slug !== draft.slug) return;
+    if (slug !== draft.slug || (status !== 200 && !(status === 404 && data.error))) return;
     // A save started or landed while this read was on the wire, so the read
     // may predate it: look again once the saving is done
     if (currentSave) {
@@ -459,12 +644,30 @@ async function checkDisk() {
         checkDisk();
         return;
     }
+    if (status === 404) {
+        if (draft.gone) checkElsewhere();
+        else enterGone();
+        return;
+    }
+    // Renamed from .md to .mdx, or back
+    if (data.file !== draft.file) {
+        Object.assign(draft, { ext: data.ext, file: data.file });
+        els.filePath.textContent = data.file;
+        showProblems(data.problems ?? []);
+    }
+    if (draft.gone) {
+        draft.gone = false;
+        hideBanner();
+        refreshDraftListSoon();
+        setStatus('saved', 'saved');
+        if (data.hash === draft.savedHash) save();
+    }
     if (data.hash === draft.savedHash) return;
     const disk = normalize(data.content);
-    if (view.state.doc.toString() === draft.savedText) {
+    if (!draft.conflict && !unsaved()) {
         replaceDoc(disk);
-        draft.savedText = disk;
-        draft.savedHash = data.hash;
+        Object.assign(draft, { savedText: disk, savedHash: data.hash, sending: null });
+        dropBackup();
         showProblems(data.problems ?? []);
         flash('reloaded from disk');
     } else {
@@ -490,15 +693,21 @@ function showProblems(problems) {
     els.problemCount.textContent = `${problems.length} problem${problems.length === 1 ? '' : 's'}`;
 }
 
-// Prose words only (no code, imports or components), at 200 a minute
+// A fenced code block, also in a list, quote or component
+const FENCE = /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(`{3,}(?!.*`)|~{3,})[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$/gm;
+// A component's opening or closing tag, without the text between them. Its
+// attributes can hold > in quotes and in {expressions}, nested four deep.
+const BRACES = [1, 2, 3].reduce((inner) => String.raw`\{(?:[^{}]|${inner})*\}`, String.raw`\{[^{}]*\}`);
+const COMPONENT_TAG = new RegExp(String.raw`<\/?[A-Z][\w.]*(?:"[^"]*"|'[^']*'|${BRACES}|[^<>"'{])*>`, 'g');
+
+// Prose words only (no code, imports or component tags), at 200 a minute
 function updateStats() {
     const body = view.state.doc.toString().replace(/^---\n[\s\S]*?\n---/, '');
     const prose = body
         .replace(/^(import|export)\s.*$/gm, '')
-        .replace(/```[\s\S]*?```/g, '')
-        .replace(/<[A-Z][\s\S]*?\/>/g, '')
-        .replace(/<\/?[A-Z][^>]*>/g, '');
-    const words = prose.split(/\s+/).filter(Boolean).length;
+        .replace(FENCE, '')
+        .replace(COMPONENT_TAG, ' ');
+    const words = prose.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
     els.wordCount.textContent = `${words.toLocaleString()} words · ${Math.max(1, Math.round(words / 200))} min read`;
 }
 
@@ -552,6 +761,13 @@ function showBanner(message, tone, actions = []) {
 function hideBanner() {
     els.banner.hidden = true;
     els.banner.replaceChildren();
+}
+
+// Closes a notice, and brings back the question it covered, if any
+function dismissBanner() {
+    hideBanner();
+    if (draft.conflict) enterConflict(draft.conflict.text, draft.conflict.hash);
+    else if (draft.gone) enterGone();
 }
 
 // ---------------------------------------------------------------------------
@@ -763,29 +979,48 @@ const imageName = (file) => {
     return `pasted-${stamp}.${(file.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace('svg+xml', 'svg')}`;
 };
 
+// Rounded up, so a file just over the limit doesn't read as the limit
+const megabytes = (bytes) => `${Math.ceil(bytes / 1024 / 1024 * 10) / 10} MB`;
+
 async function uploadImages(files, pos) {
     const slug = draft.slug;
     const urls = [];
+    const failed = [];
     let dir = '';
+    const fail = (message) => {
+        failed.push(message);
+        showBanner(failed.join(' '), 'warn', [{ label: 'dismiss', run: dismissBanner }]);
+    };
     for (const file of files) {
-        flash(`uploading ${file.name || 'image'}…`, 10000);
-        const res = await fetch(`${BASE}api/assets/${slug}`, {
-            method: 'POST',
-            headers: {
-                'X-Drafts-Editor': '1',
-                'X-File-Name': encodeURIComponent(imageName(file)),
-                'Content-Type': file.type || 'application/octet-stream'
-            },
-            body: file
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-            showBanner(data.error ?? `Upload failed (HTTP ${res.status}).`, 'warn', [{ label: 'dismiss', run: hideBanner }]);
+        const name = file.name || 'image';
+        if (file.size > config.maxImageBytes) {
+            fail(`${name} is ${megabytes(file.size)}; the limit is ${megabytes(config.maxImageBytes)}.`);
             continue;
         }
-        urls.push(data.url);
-        dir = data.dir;
+        flash(`uploading ${name}…`, 10000);
+        try {
+            const res = await fetch(`${BASE}api/assets/${slug}`, {
+                method: 'POST',
+                headers: {
+                    'X-Drafts-Editor': '1',
+                    'X-File-Name': encodeURIComponent(imageName(file)),
+                    'Content-Type': file.type || 'application/octet-stream'
+                },
+                body: file
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                fail(data.error ?? `Upload failed (HTTP ${res.status}).`);
+                continue;
+            }
+            urls.push(data.url);
+            dir = data.dir;
+        } catch (err) {
+            console.error('[drafts editor] upload failed', err);
+            fail(`Couldn't upload ${name}: no answer from the dev server.`);
+        }
     }
+    flash('');
     if (!urls.length || slug !== draft.slug) return;
     enterInsertMode(view);
     const at = clamp(pos, 0, view.state.doc.length);
@@ -834,7 +1069,7 @@ function onDrop(event, view) {
 let activePane = 'editor';
 
 // Vim keys, on unless the "vim" checkbox is cleared. vim() must come before
-// every other keymap, so it is the first extension. :w saves at once.
+// every keymap. :w saves at once.
 const vimMode = new Compartment();
 const vimWanted = () => store.get('vim', true);
 const vimExtension = () => (vimWanted() ? vim({ status: true }) : []);
@@ -855,6 +1090,16 @@ function enterInsertMode(view) {
     if (!view.state.selection.eq(selection)) view.dispatch({ selection });
 }
 
+// vim() takes every key before the keymap does. That is right in normal mode,
+// where Ctrl+B and Ctrl+E scroll, but on a visual selection they should format
+// it, so this goes in front of vim().
+const VISUAL_MARKS = { b: '**', i: '*', e: '`' };
+function formatVisualSelection(event, view) {
+    const mark = VISUAL_MARKS[event.key.toLowerCase()];
+    if (!mark || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return false;
+    return getCM(view)?.state.vim?.visualMode ? toggleWrap(view, mark) : false;
+}
+
 const editorKeys = [
     { key: 'Mod-s', run: () => { flushSave(); return true; }, preventDefault: true },
     { key: 'Mod-b', run: (v) => toggleWrap(v, '**') },
@@ -866,6 +1111,7 @@ const editorKeys = [
 ];
 
 const extensions = () => [
+    EditorView.domEventHandlers({ keydown: formatVisualSelection }),
     vimMode.of(vimExtension()),
     lineNumbers(),
     highlightActiveLineGutter(),
@@ -878,6 +1124,8 @@ const extensions = () => [
     indentOnInput(),
     indentUnit.of('\t'),
     EditorState.tabSize.of(4),
+    // With no draft open, text would go nowhere
+    EditorState.changeFilter.of(() => draft.slug !== null),
     bracketMatching(),
     autocompletion({ override: [footnoteCompletions, componentCompletions], icons: false }),
     highlightActiveLine(),
@@ -953,12 +1201,10 @@ function rememberPosition() {
 view.scrollDOM.addEventListener('scroll', rememberPosition, { passive: true });
 
 // ---------------------------------------------------------------------------
-// Preview: two iframes, swapped when a new render is ready
+// Preview: an iframe per render, which takes over when it is ready
 // ---------------------------------------------------------------------------
 
-const frames = [...document.querySelectorAll('.frame')];
-let front = frames[0];
-let back = frames[1];
+let front = $('.frame');
 // The frames whose current document prepareFrame() has set up. It keeps the
 // document, since a frame can load a new one by itself (a reload).
 const preparedDocs = new WeakMap();
@@ -985,7 +1231,18 @@ html { scroll-behavior: auto !important; }
 // numbers start after it; .mdx keeps the file's numbering.
 function lineOffset() {
     if (draft.ext !== '.md') return 0;
-    const text = view.state.doc.toString();
+    if (view.state.doc !== offsetDoc) {
+        offsetDoc = view.state.doc;
+        offsetLines = readLineOffset(offsetDoc.toString());
+    }
+    return offsetLines;
+}
+
+// Asked for once per preview block, so kept until the document changes (every
+// edit makes a new one)
+let offsetDoc = null;
+let offsetLines = 0;
+function readLineOffset(text) {
     const frontMatter = /^---\n[\s\S]*?\n---[^\n]*\n/.exec(text);
     if (!frontMatter) return 0;
     const rest = text.slice(frontMatter[0].length);
@@ -1108,7 +1365,7 @@ function highlightActive(fromUser = false) {
     if (!fromUser || activePane !== 'editor') return;
     // Typing inside a collapsed Fold or trace block opens it
     for (let d = best.closest('details:not([open])'); d; d = d.parentElement?.closest('details:not([open])')) {
-        d.open = true;
+        openFold(d);
     }
     const rect = best.getBoundingClientRect();
     const height = front.contentWindow.innerHeight;
@@ -1223,6 +1480,32 @@ function locateComponent(doc, target) {
     return { from: firstText(line), to: firstText(line) };
 }
 
+// The <details> the reader opened or closed in this draft's preview, kept
+// through its next renders. Each goes by its summary, and by which one of that
+// name it is. The ones the editor opens around the cursor don't count.
+const folds = new Map();
+const openedHere = new WeakSet();
+function openFold(el) {
+    openedHere.add(el);
+    el.open = true;
+}
+
+function keepFolds(frame) {
+    const seen = new Map();
+    for (const el of frame.contentDocument.querySelectorAll('details')) {
+        const label = el.querySelector(':scope > summary')?.textContent.trim() ?? '';
+        seen.set(label, (seen.get(label) ?? 0) + 1);
+        const key = `${seen.get(label)} ${label}`;
+        const written = el.open;
+        if (folds.has(key)) el.open = folds.get(key);
+        el.addEventListener('toggle', () => {
+            if (openedHere.delete(el) || !prepared.has(frame)) return;
+            if (el.open === written) folds.delete(key);
+            else folds.set(key, el.open);
+        });
+    }
+}
+
 // Links open in a new tab, so the preview stays on the draft
 function interceptLinks(event) {
     const link = event.target.closest?.('a[href]');
@@ -1250,29 +1533,38 @@ function prepareFrame(frame) {
     }
     doc.addEventListener('dblclick', (event) => jumpToSource(frame, event));
     doc.addEventListener('click', interceptLinks, true);
+    doc.addEventListener('keydown', saveOnCtrlS);
     doc.addEventListener('toggle', () => invalidatePoints(frame), true);
+    keepFolds(frame);
     win.addEventListener('scroll', () => onPreviewScroll(frame), { passive: true });
     win.addEventListener('resize', () => invalidatePoints(frame));
     new ResizeObserver(() => invalidatePoints(frame)).observe(doc.body);
     prepared.add(frame);
 }
 
-function waitForLoad(frame, token, ms) {
+// Each render gets an iframe of its own, behind the one in view. The loads of
+// an iframe that is used again join the tab's history, and the browser's Back
+// would bring an old one back, over the render on its way.
+function addFrame(url) {
+    const frame = document.createElement('iframe');
+    frame.className = 'frame';
+    frame.title = 'Preview, loading';
+    frame.tabIndex = -1;
+    frame.setAttribute('aria-hidden', 'true');
+    frame.src = url;
+    front.after(frame);
+    return frame;
+}
+
+// Whether the frame loaded a document of this site (not the browser's own
+// error page) within `ms`
+function waitForLoad(frame, ms) {
     return new Promise((resolve) => {
-        const finish = (ok) => {
+        const timer = setTimeout(() => resolve(false), ms);
+        frame.addEventListener('load', () => {
             clearTimeout(timer);
-            frame.removeEventListener('load', onLoad);
-            resolve(ok);
-        };
-        const onLoad = () => {
-            try {
-                if (frame.contentWindow.location.search.includes(`r=${token}`)) finish(true);
-            } catch {
-                finish(false);
-            }
-        };
-        const timer = setTimeout(() => finish(false), ms);
-        frame.addEventListener('load', onLoad);
+            resolve(frame.contentDocument !== null);
+        }, { once: true });
     });
 }
 
@@ -1298,35 +1590,63 @@ function holdPosition(frame, target) {
     setTimeout(() => observer.disconnect(), 2100);
 }
 
-function swapFrames() {
+function showFrame(frame) {
     lastSwap = performance.now();
-    [front, back] = [back, front];
+    front.remove();
+    front = frame;
     front.classList.add('is-front');
-    back.classList.remove('is-front');
     front.title = 'Preview';
-    back.title = 'Preview, loading';
     front.removeAttribute('aria-hidden');
     front.removeAttribute('tabindex');
-    back.setAttribute('aria-hidden', 'true');
-    back.tabIndex = -1;
-    prepared.delete(back);
-    invalidatePoints(back);
-    back.src = 'about:blank';
+    front.addEventListener('load', onFrontLoad);
 }
 
-async function renderInto(frame) {
+// What the server says about a preview document, in a <meta>: `error` or `same`
+// instead of a page, or the id of the `render` that the page is
+const editorMeta = (frame, name) => frame.contentDocument.querySelector(`meta[name="drafts-editor-${name}"]`)?.content;
+
+// The render in view, for the server to answer "same" if the next one is no
+// different. Not under Vite's error overlay, which only a new page takes off.
+const shownRender = () => (prepared.has(front) && !front.contentDocument.querySelector('vite-error-overlay') ? editorMeta(front, 'render') : null);
+
+async function render() {
     const token = ++previewToken;
+    const url = `${BASE}preview/${draft.slug}/?r=${token}`;
+    const shown = shownRender();
+    const frame = addFrame(shown ? `${url}&shown=${shown}` : url);
+    try {
+        await renderInto(frame, token, url);
+    } finally {
+        if (frame !== front) frame.remove();
+    }
+}
+
+async function renderInto(frame, token, url) {
     const slug = draft.slug;
-    prepared.delete(frame);
-    invalidatePoints(frame);
-    frame.src = `${BASE}preview/${slug}/?r=${token}`;
-    const loaded = await waitForLoad(frame, token, 30000);
+    const loaded = await waitForLoad(frame, 30000);
     if (!loaded || slug !== draft.slug || token !== previewToken) return;
-    const marker = frame.contentDocument.querySelector('meta[name="drafts-editor-error"]');
-    if (marker) {
-        showPreviewError(JSON.parse(marker.content));
+    if (editorMeta(frame, 'same')) {
+        hidePreviewError();
+        // The source can have moved, even where the page hasn't
+        invalidatePoints(front);
+        highlightActive();
         return;
     }
+    const marker = editorMeta(frame, 'error');
+    if (marker) {
+        const error = JSON.parse(marker);
+        if (error.status === 404) {
+            // Astro takes a moment to load a new file, and then asks for a reload
+            while (performance.now() < draft.newUntil && !previewAgain && slug === draft.slug) await sleep(50);
+            if (previewAgain || slug !== draft.slug) return;
+            // The file is gone: its last render stays up
+            if (draft.gone && prepared.has(front)) return;
+        }
+        showPreviewError(error);
+        return;
+    }
+    // If this page reloads itself, it should get the page again, not "same"
+    frame.contentWindow.history.replaceState(frame.contentWindow.history.state, '', url);
     await settle(frame);
     if (slug !== draft.slug || token !== previewToken) return;
     hidePreviewError();
@@ -1351,7 +1671,7 @@ async function renderInto(frame) {
         target = () => yForLine(frame, line);
     }
     scrollPreview(frame, target());
-    swapFrames();
+    showFrame(frame);
     holdPosition(front, target);
     highlightActive();
 }
@@ -1375,7 +1695,7 @@ function openFoldsAround(frame, line) {
         const { start, end } = sourceLines(el);
         if (line < start || line > end) continue;
         for (let d = el.closest('details:not([open])'); d; d = d.parentElement?.closest('details:not([open])')) {
-            d.open = true;
+            openFold(d);
             opened = true;
         }
     }
@@ -1393,7 +1713,7 @@ async function refreshPreview() {
     try {
         do {
             previewAgain = false;
-            await renderInto(back);
+            await render();
         } while (previewAgain);
     } finally {
         previewBusy = false;
@@ -1406,24 +1726,21 @@ async function refreshPreview() {
 // If it reloaded the draft's preview by itself (a full reload from Vite,
 // whose client a site's stylesheet can bring into the preview), set up the
 // new document as a render would.
-for (const frame of frames) {
-    frame.addEventListener('load', () => {
-        if (frame !== front || !draft.slug) return;
-        let href = 'cross-origin';
-        try {
-            href = frame.contentWindow.location.href;
-        } catch {
-            // Cross-origin: certainly not the preview
-        }
-        if (href !== 'about:blank' && !href.includes(`${BASE}preview/`)) {
-            refreshPreview();
-        } else if (href.includes(`${BASE}preview/${draft.slug}/`) && !prepared.has(frame)
-            && !frame.contentDocument.querySelector('meta[name="drafts-editor-error"]')) {
-            invalidatePoints(frame);
-            prepareFrame(frame);
-            highlightActive();
-        }
-    });
+function onFrontLoad() {
+    if (!draft.slug) return;
+    let href = 'cross-origin';
+    try {
+        href = front.contentWindow.location.href;
+    } catch {
+        // Cross-origin: certainly not the preview
+    }
+    if (!href.includes(`${BASE}preview/${draft.slug}/`)) {
+        refreshPreview();
+    } else if (!prepared.has(front) && !editorMeta(front, 'error')) {
+        invalidatePoints(front);
+        prepareFrame(front);
+        highlightActive();
+    }
 }
 
 let previewErrorLine = null;
@@ -1471,19 +1788,39 @@ els.previewErrorJump.addEventListener('click', () => {
 // Drafts: list, open, create
 // ---------------------------------------------------------------------------
 
+// This browser's copy of a draft, if it can stand in for a missing file: the
+// older ones don't say what file that was
+const backupOf = (slug) => backupsOf(slug).find((copy) => copy.site) ?? null;
+
+// The drafts on disk, then the ones whose text is only here
+function fillDraftMenu() {
+    const here = [...new Set(store.keys('backup:').map((key) => key.split(':').pop()))].filter(backupOf);
+    if (draft.gone && !here.includes(draft.slug)) here.push(draft.slug);
+    els.select.replaceChildren(
+        ...drafts.map((d) => {
+            const option = new Option(d.title, d.slug);
+            option.title = d.file;
+            return option;
+        }),
+        ...here.filter((slug) => !drafts.some((d) => d.slug === slug)).map((slug) => new Option(`${slug} (not on disk)`, slug))
+    );
+    els.select.value = draft.slug ?? '';
+}
+
+let listFailed = false;
 async function loadDraftList() {
     const { status, data } = await api('drafts');
     if (status !== 200) {
-        showBanner(data.error ?? `Couldn't list drafts (HTTP ${status}).`, 'warn');
+        // Not over the open draft's own warning, which has the buttons
+        if (!listFailed && !draft.gone) showBanner(data.error ?? `Couldn't list drafts (HTTP ${status}).`, 'warn');
+        listFailed = true;
+        fillDraftMenu();
         return [];
     }
+    if (listFailed) dismissBanner();
+    listFailed = false;
     drafts = data.drafts;
-    els.select.replaceChildren(...drafts.map((d) => {
-        const option = new Option(d.title, d.slug);
-        option.title = d.file;
-        return option;
-    }));
-    if (draft.slug) els.select.value = draft.slug;
+    fillDraftMenu();
     return drafts;
 }
 
@@ -1493,54 +1830,101 @@ const refreshDraftListSoon = () => {
     listTimer = setTimeout(loadDraftList, 500);
 };
 
-async function openDraft(slug, { push = true } = {}) {
-    if (draft.slug) {
-        await flushSave();
-        if (draft.conflict) {
-            els.select.value = draft.slug;
-            flash('resolve the conflict first');
-            return false;
-        }
-    }
-    const { status, data } = await api(`drafts/${slug}`);
-    if (status !== 200) {
-        showBanner(data.error ?? `Couldn't open ${slug}.`, 'warn');
+// The editor states of drafts left behind, so that coming back to one brings
+// its undo history back too
+const leftStates = new Map();
+const MAX_LEFT_STATES = 10;
+function keepState() {
+    if (!draft.slug || unsaved()) return;
+    leftStates.delete(draft.slug);
+    leftStates.set(draft.slug, view.state);
+    if (leftStates.size > MAX_LEFT_STATES) leftStates.delete(leftStates.keys().next().value);
+}
+
+// Saves the open draft, and tells whether the editor can move on from it. Text
+// that has no file, or couldn't be saved, may stay behind once this browser has
+// a copy.
+async function canLeave() {
+    if (!draft.slug) return true;
+    await flushSave();
+    if (draft.gone) await checkElsewhere();
+    if (!draft.conflict && keepBackup()) return true;
+    els.select.value = draft.slug;
+    flash(draft.conflict ? 'resolve the conflict first' : 'not saved yet');
+    return false;
+}
+
+const NEW_DRAFT_PATIENCE = 5000;
+async function openDraft(slug, { push = true, isNew = false } = {}) {
+    if (!(await canLeave())) return false;
+    const { status, data } = await api(`drafts/${slug}`)
+        .catch(() => ({ data: { error: `Couldn't open ${slug}: no answer from the dev server.` } }));
+    // No file (404) or no folder (503), but this browser has text for it
+    const backup = (status === 404 || status === 503) && data.error ? backupOf(slug) : null;
+    if (status !== 200 && !backup) {
+        showBanner(data.error ?? `Couldn't open ${slug}.`, 'warn', [{ label: 'dismiss', run: dismissBanner }]);
         els.select.value = draft.slug ?? '';
         return false;
     }
+    // Again, for what was typed while the file was on its way
+    if (!keepBackup()) {
+        els.select.value = draft.slug;
+        flash('not saved yet');
+        return false;
+    }
+    const leftBehind = draft.gone && onlyHere() ? draft.slug : null;
+    // Back can get here with the publish dialog open, which names the last draft
+    els.publishDialog.close();
+    keepState();
     hideBanner();
     hidePreviewError();
-    const text = normalize(data.content);
+    flash(leftBehind ? `your text for ${leftBehind} is kept in the draft menu` : '');
+    folds.clear();
+    const text = backup ? backup.text : normalize(data.content);
     Object.assign(draft, {
         slug,
-        ext: data.ext,
-        file: data.file,
-        savedText: text,
-        savedHash: data.hash,
+        ext: (backup ?? data).ext,
+        file: (backup ?? data).file,
+        crlf: backup ? backup.crlf : data.content.includes('\r\n'),
+        savedText: backup ? null : text,
+        savedHash: backup ? backup.baseHash : data.hash,
         conflict: null,
+        gone: false,
+        elsewhere: null,
+        sending: null,
+        putBack: false,
+        backup: backup ? text : null,
         problems: [],
         again: false,
-        pendingDiskCheck: false
+        pendingDiskCheck: false,
+        newUntil: isNew ? performance.now() + NEW_DRAFT_PATIENCE : 0
     });
     const saved = store.get(`pos:${slug}`, null);
-    const anchor = clamp(saved?.anchor ?? 0, 0, text.length);
-    const head = clamp(saved?.head ?? 0, 0, text.length);
-    view.setState(EditorState.create({
-        doc: text,
-        selection: EditorSelection.range(anchor, head),
-        extensions: extensions()
-    }));
+    const left = leftStates.get(slug);
+    if (left?.doc.toString() === text) {
+        view.setState(left);
+        // The vim checkbox may have changed since
+        view.dispatch({ effects: vimMode.reconfigure(vimExtension()) });
+    } else {
+        const start = isNew ? text.length : 0;
+        view.setState(EditorState.create({
+            doc: text,
+            selection: EditorSelection.range(clamp(saved?.anchor ?? start, 0, text.length), clamp(saved?.head ?? start, 0, text.length)),
+            extensions: extensions()
+        }));
+    }
     // Let CodeMirror scroll once it has measured the new document; setting
     // scrollTop before that measure gets reset to the top
     if (saved?.line) {
         const line = view.state.doc.line(clamp(Math.floor(saved.line), 1, view.state.doc.lines));
         view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'start' }) });
+    } else if (isNew) {
+        view.dispatch({ effects: EditorView.scrollIntoView(text.length) });
     }
     const title = drafts.find((d) => d.slug === slug)?.title ?? slug;
     document.title = `${title} · drafts editor`;
-    els.select.value = slug;
     els.openPost.href = postUrl(slug);
-    els.filePath.textContent = data.file;
+    els.filePath.textContent = draft.file;
     if (push) window.history.pushState({ slug }, '', BASE + slug);
     else window.history.replaceState({ slug }, '', BASE + slug);
     store.set('last', slug);
@@ -1550,51 +1934,131 @@ async function openDraft(slug, { push = true } = {}) {
     setStatus('saved', 'saved');
     activePane = 'editor';
     prepared.delete(front);
+    if (backup) enterGone(`${draft.file} isn't on disk. This is the text this browser kept for it.`);
+    else offerBackup();
+    fillDraftMenu();
     refreshPreview();
     view.focus();
-    offerBackup(slug, text);
     return true;
 }
 
-// A save that never reached the disk (dev server down) is kept in this
-// browser; offer it back.
-function offerBackup(slug, diskText) {
-    const backup = store.get(`backup:${slug}`, null);
-    if (!backup || backup.text === diskText) {
-        store.set(`backup:${slug}`, undefined);
+// Moves on from a draft that is finished with, or leaves the editor empty
+async function leaveForNext() {
+    store.set(`pos:${draft.slug}`, undefined);
+    leftStates.delete(draft.slug);
+    // Its file left the drafts folder on purpose, so a `file` event is no deletion
+    draft.slug = null;
+    draft.gone = false;
+    const list = await loadDraftList().catch(() => []);
+    if (!list.length || !(await openDraft(list[0].slug, { push: false }))) closeDraft();
+}
+
+// Whether `disk` has the edits that made `base` into `text`: the lines they
+// changed, with the nearest line of writing on either side, as they are in
+// `text`. When `base` has those lines too, there is no telling, so no. Without
+// a `base`, whether it has all of `text`.
+function hasEdits(disk, base, text) {
+    const has = (doc, part) => `\n${doc}\n`.includes(`\n${part}\n`);
+    if (typeof base !== 'string') return has(disk, text.trim());
+    const old = base.split('\n');
+    const lines = text.split('\n');
+    const blank = (line) => !lines[line].trim();
+    let from = 0;
+    while (from < lines.length && lines[from] === old[from]) from++;
+    let to = lines.length;
+    for (let end = old.length; to > from && end > from && lines[to - 1] === old[end - 1]; end--) to--;
+    do from--; while (from > 0 && blank(from));
+    do to++; while (to < lines.length && blank(to - 1));
+    from = Math.max(from, 0);
+    to = Math.min(to, lines.length);
+    while (from < to && blank(from)) from++;
+    while (to > from && blank(to - 1)) to--;
+    if (from === to) return false;
+    const edited = lines.slice(from, to).join('\n');
+    // Nor may it lack a line of the copy that somebody else took out
+    const there = new Set(disk.split('\n'));
+    return has(disk, edited) && !has(base, edited) && lines.every((line) => !line.trim() || there.has(line));
+}
+
+// Whether the open draft's file is another than the one a copy's edits were made to
+const changedSince = (copy) => copy.baseHash !== draft.savedHash && ![copy.base, copy.sent].includes(draft.savedText);
+
+// Offers back the text this browser kept because it might not reach the disk
+// (the dev server was down, or the tab was closed during a save). When it did,
+// and only the file has moved on since, there is nothing to offer.
+function offerBackup() {
+    for (const copy of backupsOf(draft.slug)) {
+        // This tab's own, of what is in the editor
+        if (copy.text === draft.backup) continue;
+        const changed = changedSince(copy);
+        if (copy.text === draft.savedText || (changed && hasEdits(draft.savedText, copy.base, copy.text))) {
+            store.set(copy.key, undefined);
+            continue;
+        }
+        const edits = `This browser has edits to ${draft.file} from ${new Date(copy.time).toLocaleString()}`;
+        const message = changed
+            ? `${edits}. The file ${copy.baseHash ? 'has' : 'may have'} changed since, and may not have them.`
+            : `${edits} that aren't in the file.`;
+        showBanner(message, 'info', [
+            { label: 'restore them', run: () => restoreBackup(copy) },
+            {
+                label: 'discard',
+                run: () => {
+                    dropCopies(copy.text);
+                    hideBanner();
+                    offerBackup();
+                }
+            }
+        ]);
         return;
     }
-    const when = new Date(backup.time).toLocaleString();
-    showBanner(`This browser has edits to ${draft.file} from ${when} that never reached the disk.`, 'info', [
-        {
-            label: 'restore them',
-            run: () => {
-                hideBanner();
-                replaceDoc(backup.text, { remote: false });
-            }
-        },
-        {
-            label: 'discard',
-            run: () => {
-                store.set(`backup:${slug}`, undefined);
-                hideBanner();
-            }
-        }
-    ]);
+}
+
+async function restoreBackup(copy) {
+    const { slug } = draft;
+    hideBanner();
+    // What was typed since goes to the file first, as one side of the question
+    await flushSave();
+    if (slug !== draft.slug || draft.conflict || draft.gone) return;
+    if (unsaved()) {
+        offerBackup();
+        flash('not saved yet');
+        return;
+    }
+    draft.backup = copy.text;
+    if (copy.text === draft.savedText) {
+        dropBackup();
+        return;
+    }
+    const changed = changedSince(copy);
+    const { savedText, savedHash } = draft;
+    replaceDoc(copy.text, { remote: false });
+    if (!changed) return;
+    // As if they had been in the editor when the file changed
+    draft.savedText = copy.base ?? null;
+    draft.savedHash = copy.baseHash ?? null;
+    enterConflict(savedText, savedHash);
 }
 
 els.select.addEventListener('change', () => openDraft(els.select.value));
 
-window.addEventListener('popstate', () => {
-    const slug = location.pathname.replace(/^\/edit\/?/, '').replace(/\/$/, '');
-    if (slug && slug !== draft.slug) openDraft(slug, { push: false });
+// The draft in the address
+const slugInAddress = () => (location.pathname.startsWith(BASE) ? location.pathname.slice(BASE.length).replace(/\/$/, '') : '');
+
+window.addEventListener('popstate', async () => {
+    const slug = slugInAddress();
+    if (!slug || slug === draft.slug || await openDraft(slug, { push: false }) || !draft.slug) return;
+    // It didn't open (it's gone, or the open draft needs an answer first), so
+    // the address goes back to the draft that is open
+    window.history.replaceState({ slug: draft.slug }, '', BASE + draft.slug);
 });
 
 const slugify = (text) => text.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
 
 let slugEdited = false;
-els.newButton.addEventListener('click', () => {
+els.newButton.addEventListener('click', async () => {
+    if (!(await canLeave())) return;
     els.newForm.reset();
     slugEdited = false;
     els.newError.hidden = true;
@@ -1626,7 +2090,7 @@ els.newForm.addEventListener('submit', async (event) => {
     }
     els.newDialog.close();
     await loadDraftList();
-    openDraft(data.slug);
+    openDraft(data.slug, { isNew: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -1643,6 +2107,11 @@ function closeDraft() {
         savedText: '',
         savedHash: '',
         conflict: null,
+        gone: false,
+        elsewhere: null,
+        sending: null,
+        putBack: false,
+        backup: null,
         problems: [],
         again: false,
         pendingDiskCheck: false
@@ -1656,11 +2125,7 @@ function closeDraft() {
     window.history.replaceState({}, '', BASE);
     store.set('last', undefined);
     hidePreviewError();
-    for (const frame of frames) {
-        prepared.delete(frame);
-        invalidatePoints(frame);
-        frame.src = 'about:blank';
-    }
+    showFrame(addFrame('about:blank'));
     showProblems([]);
     updateStats();
     updateCursorPos();
@@ -1674,7 +2139,7 @@ els.publishButton.addEventListener('click', async () => {
         flash('resolve the conflict first');
         return;
     }
-    if (view.state.doc.toString() !== draft.savedText) {
+    if (draft.gone || unsaved()) {
         flash('not saved yet');
         return;
     }
@@ -1701,17 +2166,17 @@ els.publishForm.addEventListener('submit', async (event) => {
     if (status !== 200) {
         els.publishError.textContent = data.error ?? `Couldn't publish (HTTP ${status}).`;
         els.publishError.hidden = false;
-        if (data.problems) showProblems(data.problems);
+        if (slug !== draft.slug) flash(`${slug} wasn't published: ${els.publishError.textContent}`, 8000);
+        else if (data.problems) showProblems(data.problems);
         return;
     }
-    els.publishDialog.close();
-    store.set(`pos:${slug}`, undefined);
-    store.set(`backup:${slug}`, undefined);
-    // The file left the drafts folder on purpose, so its `file` event is no deletion
-    draft.slug = null;
-    const list = await loadDraftList();
-    if (list.length > 0) await openDraft(list[0].slug, { push: false });
-    else closeDraft();
+    if (slug === draft.slug) {
+        els.publishDialog.close();
+        dropBackup();
+        await leaveForNext();
+    } else {
+        refreshDraftListSoon();
+    }
     const message = [
         `Published ${data.file}. Commit and push it${data.assets ? ` and its images in ${data.assets}` : ''} to deploy.`,
         ...(data.notes ?? [])
@@ -1791,7 +2256,7 @@ function openInsertMenu() {
     els.insertMenu.hidden = false;
     // Keep it on screen in narrow windows
     els.insertMenu.style.left = '';
-    const overflow = els.insertMenu.getBoundingClientRect().right - (window.innerWidth - 8);
+    const overflow = els.insertMenu.getBoundingClientRect().right - (document.documentElement.clientWidth - 8);
     if (overflow > 0) els.insertMenu.style.left = `${-overflow}px`;
     els.insertButton.setAttribute('aria-expanded', 'true');
     els.insertMenu.querySelector('.menu-item:not(:disabled)')?.focus();
@@ -1893,26 +2358,24 @@ els.problemCount.addEventListener('click', () => {
     nextDiagnostic(view);
 });
 
-// Ctrl+S anywhere on the page (the editor binds it too)
-document.addEventListener('keydown', (event) => {
+// Ctrl+S anywhere on the page or in the preview (the editor binds it too)
+function saveOnCtrlS(event) {
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
         event.preventDefault();
         flushSave();
     }
-});
+}
+document.addEventListener('keydown', saveOnCtrlS);
 
 // Closing the tab inside the autosave delay: send the last edit with a
 // keepalive request, keep a copy here in case it doesn't land, and only ask
-// to stay when there is an unresolved conflict.
+// to stay when there is an unresolved conflict, or no file or copy to go to.
 window.addEventListener('beforeunload', (event) => {
-    if (!draft.slug) return;
+    if (!draft.slug || (!onlyHere() && !currentSave)) return;
     const text = view.state.doc.toString();
-    if (text === draft.savedText && !currentSave) return;
-    store.set(`backup:${draft.slug}`, { text, baseHash: draft.savedHash, time: Date.now() });
-    if (draft.conflict) {
-        event.preventDefault();
-        return;
-    }
+    const kept = keepBackup();
+    if (draft.conflict || draft.gone || !kept) event.preventDefault();
+    if (draft.conflict || draft.gone) return;
     fetch(`${BASE}api/drafts/${draft.slug}`, {
         method: 'PUT',
         keepalive: true,
@@ -1931,7 +2394,7 @@ function connectEvents() {
     source.addEventListener('open', () => {
         if (!lost) return;
         lost = false;
-        hideBanner();
+        dismissBanner();
         refreshPreview();
         checkDisk();
         loadDraftList();
@@ -1943,17 +2406,27 @@ function connectEvents() {
     });
     source.addEventListener('reload', () => refreshPreview());
     source.addEventListener('file', (event) => {
-        const { slug, hash } = JSON.parse(event.data);
+        const { slug, hash, file } = JSON.parse(event.data);
         refreshDraftListSoon();
         if (slug !== draft.slug) return;
         if (hash === null) {
-            showBanner(`${draft.file} was deleted or renamed on disk.`, 'warn');
+            if (!draft.gone) enterGone();
             return;
         }
-        if (hash === draft.savedHash) return;
+        if (hash === draft.savedHash && file === draft.file && !draft.gone) return;
         if (currentSave) draft.pendingDiskCheck = true;
         else checkDisk();
     });
+    // What went missing can come back without an event: a drafts folder made
+    // again isn't the one being watched
+    setInterval(async () => {
+        try {
+            if (draft.gone) await checkDisk();
+            if (listFailed) await loadDraftList();
+        } catch {
+            // No dev server: the event source says so
+        }
+    }, 3000);
 }
 
 // ---------------------------------------------------------------------------
@@ -1967,16 +2440,19 @@ async function init() {
         api('components').then(({ data }) => { components = data.components ?? []; })
     ]);
     connectEvents();
-    const fromUrl = location.pathname.startsWith(BASE) ? location.pathname.slice(BASE.length).replace(/\/$/, '') : '';
+    const fromUrl = slugInAddress();
     const last = store.get('last', null);
-    const slug = [fromUrl, last, list[0]?.slug].find((s) => s && list.some((d) => d.slug === s));
+    const slug = [fromUrl, last, list[0]?.slug].find((s) => s && (list.some((d) => d.slug === s) || backupOf(s)));
     if (slug) {
         await openDraft(slug, { push: false });
         if (fromUrl && fromUrl !== slug) flash(`no draft named ${fromUrl}`);
-    } else {
+    } else if (!listFailed) {
         setStatus('saved', '');
         showBanner('No drafts yet.', 'info', [{ label: 'start one', run: () => els.newButton.click() }]);
     }
 }
 
-init();
+init().catch((err) => {
+    console.error('[drafts editor] no start', err);
+    showBanner("Couldn't load the drafts: no answer from the dev server.", 'warn', [{ label: 'try again', run: () => location.reload() }]);
+});

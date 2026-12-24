@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -23,6 +23,7 @@ let root;
 let handler;
 let ws;
 let httpServer;
+let watcher;
 
 // One request through the middleware. `body` is sent after a short wait, so
 // requests made together are in flight together.
@@ -84,11 +85,13 @@ before(async () => {
     });
     ws = { sent: [], send(payload) { this.sent.push(payload); } };
     httpServer = new EventEmitter();
+    watcher = new EventEmitter();
     await integration.hooks['astro:server:setup']({
         server: {
             ws,
             middlewares: { use: (fn) => { handler = fn; } },
             httpServer,
+            watcher,
             resolvedUrls: { local: ['http://localhost:14399/'] }
         },
         logger: quiet
@@ -202,6 +205,75 @@ describe('drafts API', () => {
         assert.equal(bad.status, 400);
     });
 
+    test('puts back a draft whose file is gone, only when asked to', async () => {
+        const body = { content: POST, baseHash: sha(POST), ext: '.md' };
+        assert.equal((await request('PUT', '/edit/api/drafts/gone', { body })).status, 404);
+        assert.equal(existsSync(draftPath('gone.md')), false);
+        for (const ext of ['.txt', '/../../oops.md', undefined]) {
+            assert.equal((await request('PUT', '/edit/api/drafts/gone', { body: { ...body, ext, create: true } })).status, 400);
+        }
+        assert.equal((await request('PUT', '/edit/api/drafts/Bad_Slug', { body: { ...body, create: true } })).status, 404);
+
+        const { status, data } = await request('PUT', '/edit/api/drafts/gone', { body: { ...body, create: true } });
+        assert.equal(status, 200);
+        assert.equal(data.hash, sha(POST));
+        assert.deepEqual(data.problems, []);
+        assert.equal(readFileSync(draftPath('gone.md'), 'utf8'), POST);
+    });
+
+    test('putting a draft back never replaces a file', async () => {
+        // It came back by itself, with other text: the usual conflict
+        writeFileSync(draftPath('returned.md'), POST);
+        const mine = { content: 'Mine.\n', baseHash: sha('older'), ext: '.md', create: true };
+        const returned = await request('PUT', '/edit/api/drafts/returned', { body: mine });
+        assert.equal(returned.status, 409);
+        assert.equal(returned.data.content, POST);
+        assert.equal(readFileSync(draftPath('returned.md'), 'utf8'), POST);
+
+        // Published from another tab, in either format
+        writeFileSync(publishedPath('released.mdx'), POST);
+        const released = await request('PUT', '/edit/api/drafts/released', { body: mine });
+        assert.equal(released.status, 409);
+        assert.match(released.data.error, /released\.mdx already exists in src\/content\/blog\//);
+        assert.equal(released.data.hash, undefined);
+        assert.equal(existsSync(draftPath('released.md')), false);
+        assert.equal(readFileSync(publishedPath('released.mdx'), 'utf8'), POST);
+    });
+
+    test("finds where a missing draft's text is by now", async () => {
+        const text = '---\ntitle: "Gone"\ndescription: "One."\ndate: 2026-01-02\ntodo: "x"\n---\n\nIts text.\n';
+        const find = async (content = text, published = true) => {
+            const { status, data } = await request('POST', '/edit/api/drafts/gone/find', { body: { content, published } });
+            assert.equal(status, 200);
+            return data.file;
+        };
+        const at = async (file, source, content, published) => {
+            mkdirSync(join(root, file, '..'), { recursive: true });
+            writeFileSync(join(root, file), source);
+            const found = await find(content, published);
+            rmSync(join(root, file));
+            return found;
+        };
+        assert.equal(await find(), null);
+        // The same text under any name
+        for (const file of ['drafts/other-name.md', 'drafts/later/gone.md', 'src/content/blog/other-name.mdx']) assert.equal(await at(file, text), file);
+        assert.equal(await at('drafts/other-name.md', text, `${text}More.\n`), null);
+        // Published, which changes its date and can take a line out
+        const post = 'src/content/blog/gone.md';
+        const published = text.replace('2026-01-02', '2026-03-04').replace('todo: "x"\n', '');
+        assert.equal(await at(post, published), post);
+        assert.equal(await at('src/content/blog/other-name.md', published), null);
+        // With text typed since, only the very same will do
+        assert.equal(await at(post, published, text, false), null);
+        assert.equal(await at(post, text, text, false), post);
+        // A post that has its slug but not its text
+        for (const [from, to] of [['Its text', 'Another text'], ['One.', 'Two.'], ['title: "Gone"', 'title: [']]) {
+            assert.equal(await at(post, published.replace(from, to)), null, to);
+        }
+        assert.equal((await request('POST', '/edit/api/drafts/gone/find', { body: {} })).status, 400);
+        assert.equal((await request('POST', '/edit/api/drafts/gone/find', { body: { content: text }, editorHeader: false })).status, 403);
+    });
+
     test("won't create a draft named like a published post", async () => {
         writeFileSync(publishedPath('taken.md'), '---\ntitle: "Taken"\n---\n');
         const { status } = await request('POST', '/edit/api/drafts', { body: { slug: 'taken', format: 'md' } });
@@ -272,6 +344,15 @@ describe('image uploads', () => {
         assert.deepEqual(bytes, ['image one', 'image two']);
     });
 
+    test('answers 413 to an image over the limit, and saves nothing', async () => {
+        const { text } = await request('GET', '/edit/');
+        const { maxImageBytes } = JSON.parse(/id="drafts-editor-config">(.*?)<\/script>/.exec(text)[1]);
+        const { status, data } = await request('POST', '/edit/api/assets/post', { headers: { 'x-file-name': 'huge.png' }, body: Buffer.alloc(maxImageBytes + 1) });
+        assert.equal(status, 413);
+        assert.match(data.error, /too large/);
+        assert.equal(existsSync(join(root, 'public', 'assets', 'blog', 'post', 'huge.png')), false);
+    });
+
     test('only takes images', async () => {
         const { status } = await request('POST', '/edit/api/assets/post', { headers: { 'x-file-name': 'notes.txt' }, body: 'text' });
         assert.equal(status, 415);
@@ -299,6 +380,47 @@ describe('preview and events', () => {
         const { status, text } = await request('GET', '/edit/preview/missing/');
         assert.equal(status, 200);
         assert.match(text, /<meta name="drafts-editor-error" content="[^"]*doesn't exist yet/);
+        assert.match(text, /&quot;status&quot;:404/);
+    });
+
+    test('says "same" to a render only when nothing the reader could notice changed', async (t) => {
+        let page;
+        t.mock.method(globalThis, 'fetch', async () => new Response(page, { headers: { 'content-type': 'text/html' } }));
+        const chart = (n, text = 'Chart 7.') => `<html><head><title>x</title></head><body><h2 id="step-1">step-1</h2><h2 id="step-2">step-2</h2><svg aria-labelledby="chart-${n}-title"><title id="chart-${n}-title">T</title></svg><p>${text}</p></body></html>`;
+        // The id of the render, or `same` when the page isn't sent again
+        const render = async (html, shown) => {
+            page = html;
+            const { text } = await request('GET', `/edit/preview/post/?r=1${shown ? `&shown=${shown}` : ''}`);
+            if (/<meta name="drafts-editor-same"/.test(text)) return 'same';
+            return /<meta name="drafts-editor-render" content="(\w+)"/.exec(text)[1];
+        };
+        const first = await render(chart(7));
+        assert.equal(await render(chart(7), first), 'same');
+        assert.equal(await render(chart(12), first), 'same', "a component id's counter went up");
+        assert.notEqual(await render(chart(7, 'Chart 8.'), first), 'same', 'text changed');
+        assert.notEqual(await render(chart(7, 'chart-12-title'), await render(chart(7, 'chart-7-title'))), 'same', 'text that looks like an id changed');
+        const link = (to) => chart(7, `<a href="#step-${to}">see</a>`);
+        assert.notEqual(await render(link(2), await render(link(1))), 'same', 'a link points at another heading');
+        // A component that names its element after what it shows
+        for (const use of [(n) => `<img src="/figs/fig-${n}.svg">`, (n) => `<a href="/runs/fig-${n}">run</a>`, (n) => `<div data-embed="fig-${n}"></div>`]) {
+            const figure = (n) => chart(7, `<figure id="fig-${n}">${use(n)}</figure>`);
+            assert.notEqual(await render(figure(2), await render(figure(1))), 'same', `${use(1)} became ${use(2)}`);
+        }
+        // Or one that a script finds by its id: only the draft's text tells
+        const plot = (n) => chart(7, `<div id="plot-${n}"></div>`);
+        const before = await render(plot(1));
+        const source = readFileSync(draftPath('post.md'), 'utf8');
+        writeFileSync(draftPath('post.md'), `${source}\nEdited.\n`);
+        assert.notEqual(await render(plot(2), before), 'same', 'the draft changed');
+        writeFileSync(draftPath('post.md'), source);
+        assert.equal(await render(plot(1), before), 'same');
+
+        // The same HTML can stand for something else once a component's script changed
+        watcher.emit('all', 'change', draftPath('post.md'));
+        watcher.emit('all', 'change', join(root, '.astro', 'data-store.json'));
+        assert.equal(await render(chart(7), first), 'same');
+        watcher.emit('all', 'change', join(root, 'src', 'components', 'Callout.astro'));
+        assert.notEqual(await render(chart(7), first), 'same');
     });
 
     test("relays Astro's full reloads as reload events", async () => {
@@ -309,6 +431,28 @@ describe('preview and events', () => {
         for (let i = 0; i < 50 && !res.written.includes('event: reload'); i++) await delay(20);
         assert.match(res.written, /event: reload\ndata: \{\}\n\n/);
         assert.equal(ws.sent.length, 1, 'the message still reaches Astro');
+        req.emit('close');
+    });
+
+    // Not tried on Windows, where a folder in use can take a while to go
+    test('hears of outside edits again once a deleted drafts folder is back', { skip: process.platform === 'win32' }, async () => {
+        const aside = join(root, 'aside');
+        cpSync(join(root, 'drafts'), aside, { recursive: true });
+        rmSync(join(root, 'drafts'), { recursive: true });
+        assert.equal((await request('GET', '/edit/api/drafts')).status, 503);
+        // An editor that connects meanwhile (a restarted server) stays connected
+        const { status, res, req } = await request('GET', '/edit/api/events');
+        assert.equal(status, 200);
+
+        cpSync(aside, join(root, 'drafts'), { recursive: true });
+        rmSync(aside, { recursive: true });
+        assert.equal((await request('GET', '/edit/api/drafts')).status, 200);
+        await delay(300);
+        res.written = '';
+        const text = `${POST}Edited elsewhere.\n`;
+        writeFileSync(draftPath('post.md'), text);
+        for (let i = 0; i < 100 && !res.written.includes(sha(text)); i++) await delay(20);
+        assert.match(res.written, new RegExp(`event: file\ndata: .*"slug":"post","hash":"${sha(text)}"`));
         req.emit('close');
     });
 });

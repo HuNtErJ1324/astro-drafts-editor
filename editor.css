@@ -289,6 +289,7 @@ input:focus-visible,
 
 .banner .banner-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.5rem;
 	margin-left: auto;
 }
@@ -443,6 +444,16 @@ input:focus-visible,
 	color: var(--muted);
 }
 
+/* A short note takes the hint's place while it lasts */
+.statusline .flash {
+	margin-left: auto;
+	color: var(--gold);
+}
+
+.flash:not(:empty) + .hint {
+	display: none;
+}
+
 .file-path {
 	color: var(--muted);
 }
@@ -496,7 +507,7 @@ input:focus-visible,
 	color: var(--muted);
 }
 
-.dialog input:not([type="radio"]) {
+.dialog input:not([type="radio"], [type="checkbox"]) {
 	width: 100%;
 	padding: 0.4rem 0.5rem;
 }
@@ -555,6 +566,20 @@ input:focus-visible,
 
 	.divider {
 		cursor: default;
+	}
+
+	/* Every control stays on screen, on as many rows as it takes */
+	.bar-group {
+		flex-wrap: wrap;
+	}
+
+	.bar select {
+		flex: 1 1 8rem;
+		min-width: 0;
+	}
+
+	.bar-end {
+		margin-left: 0;
 	}
 
 	.statusline .hint {

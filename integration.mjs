@@ -549,6 +549,10 @@ export default function draftsEditor(options = {}) {
 
                 // Astro's own watching misses new files in the same way. A draft
                 // that still has no page after a while is reported to it, once.
+                // Astro may know the draft all the same: a page asked for while it
+                // stores new content can leave it with the content from before,
+                // until its store changes again. So report that too.
+                const stores = ['data-store.json', join('data-store', 'manifest.json')].map((name) => join(astroDir, name));
                 const told = new Map();
                 const tellAstro = (file, page, req) => {
                     const stamp = stampOf(basename(file));
@@ -556,7 +560,9 @@ export default function draftsEditor(options = {}) {
                     told.set(file, stamp);
                     setTimeout(async () => {
                         const answer = await fetch(new URL(page, origin(req)), { headers: { accept: 'text/html' } }).catch(() => null);
-                        if (answer?.status === 404 && existsSync(file)) server.watcher?.emit('add', file);
+                        if (answer?.status !== 404 || !existsSync(file)) return;
+                        server.watcher?.emit('add', file);
+                        for (const store of stores.filter(existsSync)) server.watcher?.emit('change', store);
                     }, 1500).unref();
                 };
 

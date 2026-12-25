@@ -444,6 +444,30 @@ describe('preview and events', () => {
         assert.notEqual(await render(chart(7), first), 'same');
     });
 
+    test('has Astro read its content again when a draft still has no page', async (t) => {
+        // In one file, or in several with a manifest
+        const stores = ['data-store.json', join('data-store', 'manifest.json')].map((name) => join(root, '.astro', name));
+        mkdirSync(join(root, '.astro', 'data-store'), { recursive: true });
+        for (const store of stores) writeFileSync(store, '[]');
+        const changed = [];
+        const hear = (path) => changed.push(path);
+        watcher.on('change', hear);
+        t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 404 }));
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        await request('GET', '/edit/preview/post/');
+        t.mock.timers.tick(1400);
+        await new Promise(setImmediate);
+        assert.deepEqual(changed, [], 'Astro gets a moment to load a new file');
+        t.mock.timers.tick(100);
+        await new Promise(setImmediate);
+        // For anything the real watcher of the drafts folder left to a timer
+        t.mock.timers.tick(1000);
+        t.mock.timers.reset();
+        watcher.off('change', hear);
+        rmSync(join(root, '.astro'), { recursive: true });
+        assert.deepEqual(changed, stores);
+    });
+
     test("relays Astro's full reloads as reload events", async () => {
         const { status, res, req } = await request('GET', '/edit/api/events');
         assert.equal(status, 200);

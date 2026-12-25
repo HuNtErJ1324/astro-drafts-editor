@@ -19,6 +19,16 @@ The browser test drives the editor page in headless Chrome or Edge through [Play
 
 CI runs the tests a second time on the newest Astro. Astro 7.5 can't render an `.mdx` file added while `astro dev` runs (see [Troubleshooting](install.md#troubleshooting)), so a browser test that adds a draft uses `.md`, or writes its `.mdx` before the server starts.
 
+CI runs on pull requests and on pushes to `main`. To run the tests on GitHub instead of your machine while you work, push a branch and start a quick run: one job (Linux with Node 24, about 2 minutes) instead of nine.
+
+```bash
+git push origin <branch>
+gh workflow run ci.yml --ref <branch> -f quick=true   # prints the run's address, which ends in its id
+gh run watch <run-id> --exit-status
+```
+
+It doesn't replace the full run that a pull request starts. Leave out `-f quick=true` to start a full run by hand.
+
 ## How it works
 
 `integration.mjs` adds middleware to the dev server. `/edit/` serves `editor.html` with the client config, and `/edit/api/` lists, reads, saves, creates and publishes drafts and saves images. `/edit/preview/<slug>/` fetches your `preview` page and strips the Vite client and dev toolbar from it, so that the editor, not Astro's full-page reloads, decides when the preview reloads. A stylesheet your layout imports still loads the Vite client under `astro dev` (for CSS hot updates and Astro's error overlay), and that client would reload the visible preview after every save. So each preview page starts with a small script, `/edit/preview.js`, that drops Vite's full-reload messages and lets the rest through. If a preview does reload itself, the editor sets it up again, so double-click and scroll sync keep working. The integration taps Astro's reload and error messages to the browser and forwards them to the editor as server-sent events, and it watches the drafts folder for outside edits.

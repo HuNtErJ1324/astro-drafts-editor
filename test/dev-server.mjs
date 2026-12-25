@@ -9,7 +9,9 @@ export const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', BROWSER: 'no
 // Starts astro dev in `dir` on `port` (or the next free one), and resolves
 // once the integration logs the editor's URL
 export async function startDev(dir, port) {
-    const child = spawn(process.execPath, [astroBin(packageRoot), 'dev', '--port', String(port)], {
+    // When an AI agent runs the tests, Astro moves astro dev to the background,
+    // where stop() can't reach it. --ignore-lock keeps it in the foreground.
+    const child = spawn(process.execPath, [astroBin(packageRoot), 'dev', '--port', String(port), '--ignore-lock'], {
         cwd: dir,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],

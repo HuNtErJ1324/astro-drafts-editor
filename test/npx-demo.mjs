@@ -34,7 +34,10 @@ test('npx <tarball> demo scaffolds, installs and serves the editor', { timeout: 
     assert.equal(pack.status, 0, pack.stderr);
     const tarball = join(scratch, readdirSync(scratch).find((name) => name.endsWith('.tgz')));
 
-    const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', BROWSER: 'none' };
+    // ASTRO_DEV_BACKGROUND=0 is Astro's documented way to keep astro dev in the
+    // foreground when an AI agent runs this. (dev-server.mjs passes a flag
+    // instead, but here the demo command starts astro dev.)
+    const env = { ...process.env, ASTRO_TELEMETRY_DISABLED: '1', BROWSER: 'none', ASTRO_DEV_BACKGROUND: '0' };
     child = spawn(npm.command, [...npm.args, 'exec', '--yes', `--package=${tarball}`, '--', 'astro-drafts-editor', 'demo', site, '--port', port, '--no-open'], {
         cwd: scratch,
         env,

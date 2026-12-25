@@ -40,7 +40,7 @@
 	},
 	"scripts": {
 		"demo": "node bin/astro-drafts-editor.mjs demo",
-		"test": "node --test \"test/*.test.mjs\"",
+		"test": "node --test --test-concurrency=2 \"test/*.test.mjs\"",
 		"test:npx": "node --test test/npx-demo.mjs"
 	},
 	"peerDependencies": {

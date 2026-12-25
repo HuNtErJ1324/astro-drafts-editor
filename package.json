@@ -47,6 +47,11 @@
 		"@astrojs/markdown-remark": ">=7.0.0",
 		"astro": ">=7.0.0"
 	},
+	"peerDependenciesMeta": {
+		"astro": {
+			"optional": true
+		}
+	},
 	"dependencies": {
 		"@codemirror/autocomplete": "^6.20.3",
 		"@codemirror/commands": "^6.11.1",

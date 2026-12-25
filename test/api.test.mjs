@@ -67,6 +67,30 @@ function request(method, url, { headers = {}, body, editorHeader = true } = {}) 
     });
 }
 
+// Mocks the timers the editor sets, for tests that would only sit and wait for
+// them. `delay` above stays real as long as nothing calls
+// syncBuiltinESMExports() before they are back.
+function mockTimers(t) {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    t.after(() => {
+        // The first server's watcher is a real one, and what it heard just now
+        // may be waiting for a mocked timer: without this last tick it would
+        // take that file for one it is about to report, for good
+        t.mock.timers.tick(1000);
+        t.mock.timers.reset();
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+    });
+}
+
+// Time passes in small steps, each with a moment for what a timer started
+async function pass(t, ms) {
+    for (let passed = 0; passed < ms; passed += 20) {
+        t.mock.timers.tick(20);
+        await new Promise(setImmediate);
+    }
+}
+
 const draftPath = (name) => join(root, 'drafts', name);
 const publishedPath = (name) => join(root, 'src', 'content', 'blog', name);
 
@@ -395,10 +419,11 @@ describe('preview and events', () => {
         const hear = (path) => added.push(path);
         watcher.on('add', hear);
         writeFileSync(draftPath('late.md'), POST);
+        mockTimers(t);
         await Promise.all(['late', 'late', 'post', 'missing'].map((slug) => request('GET', `/edit/preview/${slug}/`)));
-        await delay(1800);
+        await pass(t, 1800);
         await request('GET', '/edit/preview/late/');
-        await delay(1800);
+        await pass(t, 1800);
         watcher.off('add', hear);
         rmSync(draftPath('late.md'));
         assert.deepEqual(added, [draftPath('late.md')]);
@@ -460,12 +485,8 @@ describe('preview and events', () => {
         const first = { handler, ws, httpServer, watcher };
         t.mock.method(fs, 'watch', () => Object.assign(new EventEmitter(), { close() {} }));
         syncBuiltinESMExports();
-        try {
-            await startEditor();
-        } finally {
-            t.mock.restoreAll();
-            syncBuiltinESMExports();
-        }
+        mockTimers(t);
+        await startEditor();
         t.after(() => {
             httpServer.emit('close');
             ({ handler, ws, httpServer, watcher } = first);
@@ -478,8 +499,9 @@ describe('preview and events', () => {
         // Opened and gone again before anyone looks
         assert.equal((await request('GET', '/edit/api/drafts/short-lived')).status, 200);
         rmSync(draftPath('short-lived.md'));
-        for (let i = 0; i < 200 && !heard(sha(text)); i++) await delay(20);
-        await delay(4500);
+        await pass(t, 2000 + 120);
+        assert.equal(heard(sha(text)), 1);
+        await pass(t, 4500);
         assert.equal(heard(sha(text)), 1);
         assert.equal(heard(null), 1);
         assert.match(res.written, /"slug":"short-lived","hash":null/);
